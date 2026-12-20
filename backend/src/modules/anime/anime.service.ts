@@ -1,11 +1,17 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
 import { Logger } from 'winston';
 import { CacheService } from '../../common/cache/cache.service';
 import { AnilistClient } from '../../common/http/anilist/anilist.client';
 import { AnimeThemesClient } from '../../common/http/animethemes/animethemes.client';
-import { JikanClient } from '../../common/http/jikan/jikan.client';
+import { TenraiClient } from '../../common/http/tenrai/tenrai.client';
 import { TmdbClient } from '../../common/http/tmdb/tmdb.client';
+import { describeError } from '../../common/http/upstream-errors';
 import {
   AnimeSeason,
   AnimeSort,
@@ -19,6 +25,7 @@ import {
 } from './interfaces/anilist-response.interface';
 import {
   AnimeCharacter,
+  AnimeDetailBlock,
   AnimeDetailResponse,
   AnimeNewsItem,
   AnimePicture,
@@ -28,15 +35,19 @@ import {
   AnimeReview,
   AnimeSearchResponse,
   AnimeThemeItem,
+  SourceResult,
 } from './interfaces/anime-response.interface';
 import {
-  AnimeTheme,
-  AnimeThemesAnimeResponse,
+  AnimeThemesAnime,
+  AnimeThemesByExternalSiteResponse,
+  AnimeThemesBySlugResponse,
   AnimeThemesSearchResponse,
-  JikanNewsResponse,
-  JikanPicturesResponse,
-  JikanReviewsResponse,
-  JikanVideosResponse,
+  AnimeThemesTheme,
+  AnimeThemesVideo,
+  TenraiNewsResponse,
+  TenraiPicturesResponse,
+  TenraiReviewsResponse,
+  TenraiVideosResponse,
   TmdbImagesResponse,
   TmdbMovieSearchResponse,
   TmdbMovieSearchResult,
@@ -49,12 +60,12 @@ import {
   SEARCH_ANIME_QUERY,
 } from './queries/anime.queries';
 
-// Resultado interno de fetchJikanData
-interface JikanBundle {
-  news: JikanNewsResponse | null;
-  pictures: JikanPicturesResponse | null;
-  reviews: JikanReviewsResponse | null;
-  videos: JikanVideosResponse | null;
+// Resultado interno de fetchTenraiData
+interface TenraiBundle {
+  news: TenraiNewsResponse | null;
+  pictures: TenraiPicturesResponse | null;
+  reviews: TenraiReviewsResponse | null;
+  videos: TenraiVideosResponse | null;
 }
 
 // Resultado interno de fetchTmdbData
@@ -63,13 +74,31 @@ interface TmdbBundle {
   detail: TmdbTvDetail | null;
 }
 
+// ── TTL de caché (segundos) ──────────────────────────────────────
+const MEDIA_TTL = 3600; // AniList
+const TENRAI_TTL = 3600;
+const THEMES_TTL = 24 * 3600;
+const THEMES_EMPTY_TTL = 3600; // AnimeThemes sin temas: reintentar antes, por si los añaden
+const TMDB_TTL = 6 * 3600;
+const FAILED_TTL = 30; // una fuente que falló se vuelve a intentar a los 30 s
+
+// Tope de tiempo para cada fuente opcional (los clientes ya tienen 8 s por petición)
+const SOURCE_TIMEOUT_MS = 10_000;
+
 @Injectable()
 export class AnimeService {
-  private readonly TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p/original';
+  private readonly TMDB_POSTER_BASE = 'https://image.tmdb.org/t/p/w342';
+  private readonly TMDB_BACKDROP_BASE = 'https://image.tmdb.org/t/p/w780';
+
+  // Detalles en curso: evita repetir las mismas llamadas si llegan peticiones simultáneas
+  private readonly inflightDetails = new Map<
+    number,
+    Promise<AnimeDetailResponse>
+  >();
 
   constructor(
     private readonly anilist: AnilistClient,
-    private readonly jikan: JikanClient,
+    private readonly tenrai: TenraiClient,
     private readonly tmdb: TmdbClient,
     private readonly animeThemes: AnimeThemesClient,
     private readonly cache: CacheService,
@@ -121,31 +150,26 @@ export class AnimeService {
   // ── Detail ────────────────────────────────────────────────────────
 
   async getAnimeDetail(id: number): Promise<AnimeDetailResponse> {
-    const cacheKey = `anime:detail:${id}`;
-
-    const cached = await this.cache.get<AnimeDetailResponse>(cacheKey);
-    if (cached) {
-      this.logger.debug('Cache hit: anime detail', { id });
-      return cached;
+    // Si ya hay una carga del mismo anime en curso, nos colgamos de ella
+    const pending = this.inflightDetails.get(id);
+    if (pending) {
+      this.logger.debug('Detalle en curso, reutilizo la petición', { id });
+      return pending;
     }
 
-    this.logger.info('Fetching anime detail from AniList', { id });
+    const promise = this.loadAnimeDetail(id).finally(() => {
+      this.inflightDetails.delete(id);
+    });
+    this.inflightDetails.set(id, promise);
+    return promise;
+  }
 
-    // 1. AniList — obligatorio, si falla no podemos continuar
-    let anilistData: AnilistDetailData;
-    try {
-      anilistData = await this.anilist.query<AnilistDetailData>(
-        ANIME_DETAIL_QUERY,
-        { id, isAdult: false },
-      );
-    } catch (err: unknown) {
-      this.logger.error('AniList detail fetch failed', { id, error: err });
-      throw new NotFoundException(`Anime con ID ${id} no encontrado`);
-    }
-
-    const media = anilistData.Media;
+  private async loadAnimeDetail(id: number): Promise<AnimeDetailResponse> {
+    // 1. AniList — obligatorio: si falla, la excepción llega tal cual al controlador
+    const media = await this.getAnilistMedia(id);
     const { idMal, title, seasonYear } = media;
 
+    // Títulos de precuelas/padre para el fallback de TMDB
     const prequelTitles = media.relations.edges
       .filter(
         (e) =>
@@ -157,169 +181,349 @@ export class AnimeService {
         english: e.node.title.english ?? null,
       }));
 
-    this.logger.info(
-      'AniList data received, fetching external APIs in parallel',
-      {
-        id,
-        idMal,
-        title: title.romaji,
-      },
-    );
+    // Si AniList trae un tráiler utilizable, no pedimos los vídeos a Tenrai
+    const anilistTrailer = this.sanitizeTrailer(media.trailer);
 
-    // 2. APIs externas en paralelo — todas opcionales con fallback
-    const [jikanResult, themesResult, tmdbResult] = await Promise.allSettled([
-      idMal ? this.fetchJikanData(idMal) : Promise.resolve(null),
-      this.fetchAnimeThemesData(
-        idMal ?? null,
-        title.romaji,
-        title.english ?? null,
-      ),
-      this.fetchTmdbData(
-        title.english ?? null,
-        title.romaji,
-        seasonYear ?? null,
-        media.countryOfOrigin ?? null,
-        media.format ?? null,
-        prequelTitles,
+    // 2. Fuentes opcionales en paralelo. Ninguna lanza: devuelven { data, failed }.
+    const [tenraiSrc, themesSrc, tmdbSrc] = await Promise.all([
+      idMal
+        ? this.getTenraiSource(id, idMal, !anilistTrailer)
+        : Promise.resolve<SourceResult<TenraiBundle>>({
+            data: null,
+            failed: [],
+          }),
+      this.getThemesSource(id, idMal, title.romaji),
+      this.getTmdbSource(id, () =>
+        this.fetchTmdbData(
+          title.english ?? null,
+          title.romaji,
+          seasonYear ?? null,
+          media.countryOfOrigin ?? null,
+          media.format ?? null,
+          prequelTitles,
+        ),
       ),
     ]);
 
-    // Extraer valores o null en caso de fallo
-    const jikan = jikanResult.status === 'fulfilled' ? jikanResult.value : null;
-    const themes =
-      themesResult.status === 'fulfilled' ? themesResult.value : null;
-    const tmdb = tmdbResult.status === 'fulfilled' ? tmdbResult.value : null;
+    const unavailable = [
+      ...new Set<AnimeDetailBlock>([
+        ...tenraiSrc.failed,
+        ...themesSrc.failed,
+        ...tmdbSrc.failed,
+      ]),
+    ];
 
-    if (jikanResult.status === 'rejected') {
-      this.logger.warn('Jikan fetch failed, continuing without it', {
+    if (unavailable.length > 0) {
+      this.logger.info('Detalle servido con bloques no disponibles', {
         id,
-        error: jikanResult.reason as unknown,
-      });
-    }
-    if (themesResult.status === 'rejected') {
-      this.logger.warn('AnimeThemes fetch failed, continuing without it', {
-        id,
-        error: themesResult.reason as unknown,
-      });
-    }
-    if (tmdbResult.status === 'rejected') {
-      this.logger.warn('TMDB fetch failed, continuing without it', {
-        id,
-        error: tmdbResult.reason as unknown,
+        unavailable,
       });
     }
 
-    const result = this.buildDetailResponse(media, jikan, themes, tmdb);
-    await this.cache.set(cacheKey, result, 3600); // 1 hora
+    return this.buildDetailResponse(
+      media,
+      tenraiSrc.data,
+      themesSrc.data,
+      tmdbSrc.data,
+      anilistTrailer,
+      unavailable,
+    );
+  }
+
+  // ── Fuente obligatoria: AniList ───────────────────────────────────
+
+  private async getAnilistMedia(
+    id: number,
+  ): Promise<AnilistDetailData['Media']> {
+    const cacheKey = `anime:media:${id}`;
+
+    const cached = await this.cache.get<AnilistDetailData['Media']>(cacheKey);
+    if (cached) {
+      this.logger.debug('Cache hit: AniList media', { id });
+      return cached;
+    }
+
+    this.logger.info('Fetching anime from AniList', { id });
+
+    try {
+      const data = await this.anilist.query<AnilistDetailData>(
+        ANIME_DETAIL_QUERY,
+        {
+          id,
+          isAdult: false,
+        },
+      );
+      await this.cache.set(cacheKey, data.Media, MEDIA_TTL);
+      return data.Media;
+    } catch (err) {
+      // Solo un 404 real significa "no existe"; un 429 o un 5xx siguen su camino
+      if (err instanceof NotFoundException) {
+        throw new NotFoundException(`Anime con ID ${id} no encontrado`);
+      }
+      throw err;
+    }
+  }
+
+  // ── Fuentes opcionales ────────────────────────────────────────────
+
+  private getTenraiSource(
+    id: number,
+    malId: number,
+    needVideos: boolean,
+  ): Promise<SourceResult<TenraiBundle>> {
+    return this.loadSource<TenraiBundle>({
+      id,
+      label: 'Tenrai',
+      key: `anime:tenrai:${malId}:${needVideos ? 'v' : 'n'}`,
+      okTtl: TENRAI_TTL,
+      errorBlocks: [
+        'news',
+        'pictures',
+        'reviews',
+        ...(needVideos ? (['promoVideos'] as const) : []),
+      ],
+      load: () => this.fetchTenraiData(malId, needVideos),
+    });
+  }
+
+  private getThemesSource(
+    id: number,
+    malId: number | null,
+    romajiTitle: string,
+  ): Promise<SourceResult<AnimeThemeItem[]>> {
+    return this.loadSource<AnimeThemeItem[]>({
+      id,
+      label: 'AnimeThemes',
+      key: `anime:themes:${id}`,
+      okTtl: THEMES_TTL,
+      errorBlocks: ['themes'],
+      load: async () => {
+        const themes = await this.fetchAnimeThemesData(id, malId, romajiTitle);
+        return {
+          data: themes,
+          failed: [],
+          ttl: themes.length > 0 ? THEMES_TTL : THEMES_EMPTY_TTL,
+        };
+      },
+    });
+  }
+
+  private getTmdbSource(
+    id: number,
+    fetchBundle: () => Promise<TmdbBundle | null>,
+  ): Promise<SourceResult<TmdbBundle>> {
+    return this.loadSource<TmdbBundle>({
+      id,
+      label: 'TMDB',
+      key: `anime:tmdb:${id}`,
+      okTtl: TMDB_TTL,
+      errorBlocks: ['tmdb'],
+      load: async () => {
+        const bundle = await fetchBundle();
+        // Con coincidencia pero con imágenes o ficha sin cargar: incompleto → TTL corto
+        const incomplete =
+          bundle !== null && (bundle.images === null || bundle.detail === null);
+        return { data: bundle, failed: incomplete ? ['tmdb'] : [] };
+      },
+    });
+  }
+
+  /**
+   * Carga una fuente opcional con caché propia, límite de tiempo y sin lanzar nunca.
+   *  - Éxito completo → se cachea `okTtl` (o el `ttl` que devuelva la propia carga).
+   *  - Fallo o resultado incompleto → se cachea FAILED_TTL (30 s) para no martillear
+   *    a la API, pero reintentar pronto.
+   */
+  private async loadSource<T>(opts: {
+    id: number;
+    label: string;
+    key: string;
+    okTtl: number;
+    errorBlocks: AnimeDetailBlock[];
+    load: () => Promise<SourceResult<T>>;
+  }): Promise<SourceResult<T>> {
+    const cached = await this.cache.get<SourceResult<T>>(opts.key);
+    if (cached) {
+      this.logger.debug(`Cache hit: ${opts.label}`, { id: opts.id });
+      return cached;
+    }
+
+    let result: SourceResult<T>;
+    try {
+      result = await this.withTimeout(
+        opts.load(),
+        SOURCE_TIMEOUT_MS,
+        opts.label,
+      );
+    } catch (err) {
+      this.logger.warn(`${opts.label} fetch failed, continuing without it`, {
+        id: opts.id,
+        error: describeError(err),
+      });
+      result = { data: null, failed: opts.errorBlocks };
+    }
+
+    const ttl =
+      result.failed.length > 0 ? FAILED_TTL : (result.ttl ?? opts.okTtl);
+    await this.cache.set(opts.key, result, ttl);
     return result;
   }
 
-  // ── Private: Jikan ────────────────────────────────────────────────
+  private withTimeout<T>(
+    promise: Promise<T>,
+    ms: number,
+    label: string,
+  ): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
 
-  private async fetchJikanData(malId: number): Promise<JikanBundle> {
-    // Las 4 llamadas en paralelo; si alguna falla la reemplazamos por null
-    const [news, pictures, reviews, videos] = await Promise.allSettled([
-      this.jikan.get<JikanNewsResponse>(`/anime/${malId}/news`),
-      this.delay(300).then(() =>
-        this.jikan.get<JikanPicturesResponse>(`/anime/${malId}/pictures`),
-      ),
-      this.delay(600).then(() =>
-        this.jikan.get<JikanReviewsResponse>(`/anime/${malId}/reviews`, {
-          spoilers: 'false',
-        }),
-      ),
-      this.delay(900).then(() =>
-        this.jikan.get<JikanVideosResponse>(`/anime/${malId}/videos`),
-      ),
-    ]);
-
-    const labels = ['news', 'pictures', 'reviews', 'videos'] as const;
-    [news, pictures, reviews, videos].forEach((r, i) => {
-      if (r.status === 'rejected') {
-        this.logger.warn(`Jikan ${labels[i]} failed`, {
-          malId,
-          error: r.reason as unknown,
-        });
-      } else {
-        this.logger.debug(`Jikan ${labels[i]} ok`, { malId });
-      }
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new ServiceUnavailableException(
+              `${label} tardó demasiado en responder.`,
+            ),
+          ),
+        ms,
+      );
     });
 
-    return {
-      news: news.status === 'fulfilled' ? news.value : null,
-      pictures: pictures.status === 'fulfilled' ? pictures.value : null,
-      reviews: reviews.status === 'fulfilled' ? reviews.value : null,
-      videos: videos.status === 'fulfilled' ? videos.value : null,
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  }
+
+  // ── Private: Tenrai ───────────────────────────────────────────────
+
+  private async fetchTenraiData(
+    malId: number,
+    needVideos: boolean,
+  ): Promise<SourceResult<TenraiBundle>> {
+    // Las llamadas salen en paralelo, pero el cliente las espacia ~300 ms
+    // para respetar el límite de Tenrai.
+    const [news, pictures, reviews, videos] = await Promise.allSettled([
+      this.tenrai.get<TenraiNewsResponse>(`/anime/${malId}/news`),
+      this.tenrai.get<TenraiPicturesResponse>(`/anime/${malId}/pictures`),
+      // Por defecto Tenrai excluye las reseñas con spoilers
+      this.tenrai.get<TenraiReviewsResponse>(`/anime/${malId}/reviews`),
+      needVideos
+        ? this.tenrai.get<TenraiVideosResponse>(`/anime/${malId}/videos`)
+        : Promise.resolve(null),
+    ]);
+
+    const failed: AnimeDetailBlock[] = [];
+    const errors: unknown[] = [];
+
+    const take = <T>(
+      r: PromiseSettledResult<T>,
+      block: AnimeDetailBlock,
+    ): T | null => {
+      if (r.status === 'fulfilled') return r.value;
+      failed.push(block);
+      errors.push(r.reason);
+      return null;
     };
+
+    const bundle: TenraiBundle = {
+      news: take(news, 'news'),
+      pictures: take(pictures, 'pictures'),
+      reviews: take(reviews, 'reviews'),
+      videos: take(videos, 'promoVideos'),
+    };
+
+    // Una sola línea de aviso por anime, aunque fallen las cuatro llamadas
+    if (failed.length > 0) {
+      this.logger.warn('Tenrai: partes no disponibles', {
+        malId,
+        failed,
+        error: describeError(errors[0]),
+      });
+    }
+
+    return { data: bundle, failed };
   }
 
-  private delay(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
+  // ── Private: AnimeThemes (GraphQL) ────────────────────────────────
 
-  // ── Private: AnimeThemes ──────────────────────────────────────────
+  // Campos que pedimos de cada anime. Se mantiene pequeño a propósito:
+  // AnimeThemes limita la complejidad de cada consulta.
+  private static readonly THEMES_FIELDS = `
+    slug
+    themes {
+      sequence slug type
+      song { title { romaji } }
+      entries {
+        id episodes nsfw spoiler version
+        videos { nodes { link basename resolution nc } }
+      }
+    }`;
 
+  /**
+   * Devuelve los temas del anime.
+   *  - Lista vacía  → AnimeThemes no tiene ese anime o no tiene temas.
+   *  - Excepción    → la consulta falló (el llamador decide qué hacer).
+   */
   private async fetchAnimeThemesData(
+    anilistId: number,
     malId: number | null,
     romajiTitle: string,
-    englishTitle: string | null,
   ): Promise<AnimeThemeItem[]> {
-    const include = 'animethemes.animethemeentries.videos';
+    // 1) Por ID de AniList (una sola petición: slug + temas)
+    let anime = await this.findThemesAnimeByExternalId('ANILIST', anilistId);
 
-    // Intento 1: por MAL ID — sin ambigüedad posible
-    if (malId) {
-      try {
-        const res = await this.animeThemes.get<AnimeThemesSearchResponse>(
-          '/anime',
-          {
-            filter: {
-              has: 'resources',
-              site: 'myanimelist',
-              external_id: malId,
-            },
-            include,
-          },
-        );
-        const match = res.anime?.[0];
-        if (match?.animethemes?.length)
-          return this.mapAnimeThemes(match.animethemes);
-        this.logger.debug('AnimeThemes: MAL ID found but no themes', { malId });
-      } catch {
-        this.logger.debug('AnimeThemes: MAL ID search failed', { malId });
-      }
-    }
-
-    // Intento 2: slug del título en Romaji (fallback si no hay MAL ID)
-    const romajiSlug = this.toSlug(romajiTitle);
-    try {
-      const res = await this.animeThemes.get<AnimeThemesAnimeResponse>(
-        `/anime/${romajiSlug}`,
-        { include },
+    // 2) Por ID de MAL
+    if (!anime && malId) {
+      this.logger.debug(
+        'AnimeThemes: no hay anime por ID de AniList, pruebo con MAL',
+        {
+          anilistId,
+          malId,
+        },
       );
-      const themes = res.anime?.animethemes;
-      if (themes?.length) return this.mapAnimeThemes(themes);
-    } catch {
-      this.logger.debug('AnimeThemes: romaji slug not found', { romajiSlug });
+      anime = await this.findThemesAnimeByExternalId('MAL', malId);
     }
 
-    // Intento 3: slug del título en inglés
-    if (englishTitle) {
-      const englishSlug = this.toSlug(englishTitle);
-      try {
-        const res = await this.animeThemes.get<AnimeThemesAnimeResponse>(
-          `/anime/${englishSlug}`,
-          { include },
-        );
-        const themes = res.anime?.animethemes;
-        if (themes?.length) return this.mapAnimeThemes(themes);
-      } catch {
-        this.logger.debug('AnimeThemes: english slug not found', {
-          englishSlug,
-        });
-      }
+    // 3) Por título (solo coincidencia exacta del romaji)
+    if (!anime) {
+      this.logger.debug('AnimeThemes: pruebo por título', { romajiTitle });
+      anime = await this.findThemesAnimeByTitle(romajiTitle);
     }
 
-    return [];
+    if (!anime?.themes?.length) return [];
+    return this.mapAnimeThemes(anime.themes);
+  }
+
+  private async findThemesAnimeByExternalId(
+    site: 'ANILIST' | 'MAL',
+    externalId: number,
+  ): Promise<AnimeThemesAnime | null> {
+    if (!Number.isInteger(externalId)) return null;
+
+    const res = await this.animeThemes.query<AnimeThemesByExternalSiteResponse>(
+      `{ filterAnimeByExternalSite(site: ${site}, id: [${externalId}]) {${AnimeService.THEMES_FIELDS}} }`,
+    );
+
+    // [] significa "no existe", no es un error
+    return res.filterAnimeByExternalSite[0] ?? null;
+  }
+
+  private async findThemesAnimeByTitle(
+    romajiTitle: string,
+  ): Promise<AnimeThemesAnime | null> {
+    const search = await this.animeThemes.query<AnimeThemesSearchResponse>(
+      `{ search(search: ${JSON.stringify(romajiTitle)}, first: 5, page: 1) { anime { data { slug title { romaji } } } } }`,
+    );
+
+    // Solo aceptamos una coincidencia exacta: es preferible no mostrar temas
+    // a mostrar los de otra temporada.
+    const wanted = romajiTitle.trim().toLowerCase();
+    const match = search.search.anime.data.find(
+      (a) => a.title?.romaji?.trim().toLowerCase() === wanted,
+    );
+    if (!match) return null;
+
+    const res = await this.animeThemes.query<AnimeThemesBySlugResponse>(
+      `{ anime(slug: ${JSON.stringify(match.slug)}) {${AnimeService.THEMES_FIELDS}} }`,
+    );
+    return res.anime;
   }
 
   // ── Private: TMDB ─────────────────────────────────────────────────
@@ -369,52 +573,124 @@ export class AnimeService {
     const mediaType = isMovie ? 'movie' : 'tv';
     const endpoint = isMovie ? '/search/movie' : '/search/tv';
 
-    // Intento 1 y 2: títulos propios del anime
-    const primaryTitles = [englishTitle, romajiTitle].filter(
-      Boolean,
-    ) as string[];
-    for (const title of primaryTitles) {
-      const id = await this.searchTmdbTitle(
-        title,
+    interface Candidate {
+      title: string;
+      year: number | null;
+      romaji: string;
+      english: string | null;
+      via: 'own' | 'own-base' | 'prequel' | 'prequel-base';
+    }
+
+    const ownTitles = [englishTitle, romajiTitle].filter(Boolean) as string[];
+    const prequelFlat = prequelTitles.flatMap(
+      (t) => [t.english, t.romaji].filter(Boolean) as string[],
+    );
+
+    // Orden de intentos (se para en el primero que acierte)
+    const candidates: Candidate[] = [];
+
+    // 1. Títulos propios con año (como antes)
+    for (const t of ownTitles) {
+      candidates.push({
+        title: t,
         year,
-        countryOfOrigin,
-        romajiTitle,
-        englishTitle,
-        isMovie,
-        endpoint,
-      );
-      if (id) {
-        this.logger.info('TMDB match found', { title, tmdbId: id, mediaType });
-        return { id, mediaType };
+        romaji: romajiTitle,
+        english: englishTitle,
+        via: 'own',
+      });
+    }
+
+    // 2. Título propio sin sufijo de temporada, sin año (series: todas las temporadas viven en una sola entrada)
+    if (!isMovie) {
+      for (const t of ownTitles) {
+        const base = this.stripSeasonSuffix(t);
+        if (base) {
+          candidates.push({
+            title: base,
+            year: null,
+            romaji: base,
+            english: null,
+            via: 'own-base',
+          });
+        }
       }
     }
 
-    // Fallback: títulos de precuela/padre — sin restricción de año
-    if (prequelTitles.length) {
-      this.logger.debug('TMDB: trying prequel/parent titles', {
-        prequelTitles,
+    // 3. Títulos de precuela/padre, sin año (como antes)
+    for (const t of prequelFlat) {
+      candidates.push({
+        title: t,
+        year: null,
+        romaji: t,
+        english: null,
+        via: 'prequel',
       });
-      const fallback = prequelTitles.flatMap(
-        (t) => [t.english, t.romaji].filter(Boolean) as string[],
-      );
-      for (const title of fallback) {
+    }
+
+    // 4. Precuelas sin sufijo de temporada
+    if (!isMovie) {
+      for (const t of prequelFlat) {
+        const base = this.stripSeasonSuffix(t);
+        if (base) {
+          candidates.push({
+            title: base,
+            year: null,
+            romaji: base,
+            english: null,
+            via: 'prequel-base',
+          });
+        }
+      }
+    }
+
+    // Sin repetidos y con un tope para no abusar de TMDB
+    const seen = new Set<string>();
+    const unique = candidates
+      .filter((c) => {
+        const key = `${c.title.toLowerCase()}|${c.year ?? ''}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .slice(0, 8);
+
+    let failures = 0;
+
+    for (const c of unique) {
+      try {
         const id = await this.searchTmdbTitle(
-          title,
-          null,
+          c.title,
+          c.year,
           countryOfOrigin,
-          title,
-          null,
+          c.romaji,
+          c.english,
           isMovie,
           endpoint,
         );
         if (id) {
-          this.logger.info('TMDB: found via prequel/parent', {
-            title,
+          this.logger.info('TMDB match found', {
+            title: c.title,
             tmdbId: id,
+            mediaType,
+            via: c.via,
           });
           return { id, mediaType };
         }
+      } catch (err) {
+        failures += 1;
+        this.logger.warn('TMDB search failed for title', {
+          title: c.title,
+          error: describeError(err),
+        });
       }
+    }
+
+    // Sin coincidencia. Si además alguna búsqueda falló, no podemos afirmar
+    // que "no exista": lo tratamos como fallo temporal para reintentar pronto.
+    if (failures > 0) {
+      throw new ServiceUnavailableException(
+        'TMDB falló en alguna búsqueda y no hubo coincidencia.',
+      );
     }
 
     this.logger.warn('TMDB: no entry found', {
@@ -429,9 +705,11 @@ export class AnimeService {
 
   private buildDetailResponse(
     media: AnilistMediaDetail,
-    jikan: JikanBundle | null,
+    tenrai: TenraiBundle | null,
     themes: AnimeThemeItem[] | null,
     tmdb: TmdbBundle | null,
+    anilistTrailer: { id: string; site: string; thumbnail: string } | null,
+    unavailable: AnimeDetailBlock[],
   ): AnimeDetailResponse {
     // Tags sin spoilers
     const tags = media.tags
@@ -483,9 +761,9 @@ export class AnimeService {
         type: n.mediaRecommendation!.type,
       }));
 
-    // Jikan: noticias
+    // Tenrai: noticias
     const news: AnimeNewsItem[] | null =
-      jikan?.news?.data?.slice(0, 10)?.map((n) => ({
+      tenrai?.news?.data.map((n) => ({
         malId: n.mal_id,
         title: n.title,
         url: n.url,
@@ -495,19 +773,19 @@ export class AnimeService {
         intro: n.intro,
       })) ?? null;
 
-    // Jikan: imágenes extra
+    // Tenrai: imágenes extra
     const pictures: AnimePicture[] | null =
-      jikan?.pictures?.data?.map((p) => ({
+      tenrai?.pictures?.data.map((p) => ({
         jpg: p.jpg.large_image_url ?? p.jpg.image_url ?? '',
         webp: p.webp?.large_image_url ?? p.webp?.image_url ?? null,
       })) ?? null;
 
-    // Jikan: reseñas (filtramos spoilers)
+    // Tenrai: reseñas (sin spoilers, máximo 10 = primera página recortada)
     const reviews: AnimeReview[] | null =
-      jikan?.reviews?.data
-        ?.filter((r) => !r.is_spoiler)
-        ?.slice(0, 10)
-        ?.map((r) => ({
+      tenrai?.reviews?.data
+        .filter((r) => !r.is_spoiler)
+        .slice(0, 10)
+        .map((r) => ({
           malId: r.mal_id,
           url: r.url,
           date: r.date,
@@ -522,10 +800,12 @@ export class AnimeService {
           },
         })) ?? null;
 
-    // Jikan: vídeos promocionales
+    // Tenrai: vídeos promocionales (solo si AniList no tiene tráiler)
     const promoVideos: AnimePromoVideo[] | null = (() => {
+      // Con tráiler de AniList no mezclamos: el frontend mostrará ese tráiler
+      if (anilistTrailer) return null;
       // Extrae el ID de cualquier forma en que YouTube lo proporcione,
-      // priorizando embed_url porque es el único campo que Jikan rellena
+      // priorizando embed_url porque es el único campo que Tenrai rellena
       const extractYoutubeId = (
         str: string | null | undefined,
       ): string | null => {
@@ -542,7 +822,7 @@ export class AnimeService {
       };
 
       const promo: AnimePromoVideo[] =
-        jikan?.videos?.data?.promo
+        tenrai?.videos?.data?.promo
           ?.map((v) => {
             const youtubeId =
               extractYoutubeId(v.trailer.youtube_id) ??
@@ -567,13 +847,13 @@ export class AnimeService {
       tmdb?.images?.posters
         ?.filter((p) => p.iso_639_1 === 'en' || p.iso_639_1 === null)
         ?.slice(0, 40)
-        ?.map((p) => `${this.TMDB_IMAGE_BASE}${p.file_path}`) ?? null;
+        .map((p) => `${this.TMDB_POSTER_BASE}${p.file_path}`) ?? null;
 
     // Backdrops: máx. 50
     const backdrops: string[] | null =
       tmdb?.images?.backdrops
         ?.slice(0, 20)
-        ?.map((b) => `${this.TMDB_IMAGE_BASE}${b.file_path}`) ?? null;
+        ?.map((b) => `${this.TMDB_BACKDROP_BASE}${b.file_path}`) ?? null;
 
     // TMDB: sinopsis en español
     const descriptionEs: string | null = tmdb?.detail?.overview || null;
@@ -610,13 +890,7 @@ export class AnimeService {
       tags,
       description: media.description ?? null,
       studios: media.studios.nodes.map((s) => ({ id: s.id, name: s.name })),
-      trailer: media.trailer
-        ? {
-            id: media.trailer.id,
-            site: media.trailer.site,
-            thumbnail: media.trailer.thumbnail,
-          }
-        : null,
+      trailer: anilistTrailer,
       relations,
       characters,
       recommendations,
@@ -630,6 +904,7 @@ export class AnimeService {
       descriptionEs,
       posters: posters?.length ? posters : null,
       backdrops: backdrops?.length ? backdrops : null,
+      unavailable,
     };
   }
 
@@ -722,24 +997,118 @@ export class AnimeService {
     return `${prefix}:${JSON.stringify(sorted)}`;
   }
 
-  private toSlug(title: string): string {
-    return title
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9\s-]/g, '')
-      .replace(/\s+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '');
+  /**
+   * Una tarjeta por versión (entry). Sin duplicados:
+   *  - misma URL de vídeo → se fusionan (conservando spoiler/nsfw si alguna lo tenía)
+   *  - mismo tipo + canción + episodios + versión → se descarta la repetida
+   */
+  private mapAnimeThemes(themes: AnimeThemesTheme[]): AnimeThemeItem[] {
+    const sortedThemes = [...themes].sort(
+      (a, b) =>
+        (a.type === 'OP' ? 0 : 1) - (b.type === 'OP' ? 0 : 1) ||
+        (a.sequence ?? 0) - (b.sequence ?? 0),
+    );
+
+    const byLink = new Map<string, AnimeThemeItem>();
+    const seenKeys = new Set<string>();
+    const result: AnimeThemeItem[] = [];
+
+    for (const theme of sortedThemes) {
+      const entries = [...(theme.entries ?? [])].sort(
+        (a, b) => (a.version ?? 1) - (b.version ?? 1),
+      );
+      const hasSeveralVersions = entries.length > 1;
+
+      for (const entry of entries) {
+        const video = this.pickBestVideo(entry.videos?.nodes ?? []);
+        const videoUrl = video ? this.buildThemeVideoUrl(video) : null;
+        if (!videoUrl) continue; // sin vídeo no hay nada que enseñar
+
+        const spoiler = entry.spoiler === true;
+        const nsfw = entry.nsfw === true;
+
+        // Mismo archivo ya añadido por otra versión/tema
+        const existing = byLink.get(videoUrl);
+        if (existing) {
+          existing.spoiler = existing.spoiler || spoiler;
+          existing.nsfw = existing.nsfw || nsfw;
+          continue;
+        }
+
+        const songTitle = theme.song?.title?.romaji?.trim() || null;
+        const episodes = entry.episodes?.trim() || null;
+        const version = entry.version ?? null;
+
+        const key = [
+          theme.type,
+          (songTitle ?? theme.slug).toLowerCase(),
+          episodes ?? '',
+          version ?? '',
+        ].join('|');
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+
+        const item: AnimeThemeItem = {
+          id: `${theme.slug}-${String(entry.id)}`,
+          slug: theme.slug,
+          type: theme.type,
+          label: this.buildThemeLabel(
+            theme.slug,
+            hasSeveralVersions ? version : null,
+            songTitle,
+            episodes,
+          ),
+          songTitle,
+          episodes,
+          version,
+          videoUrl,
+          spoiler,
+          nsfw,
+        };
+
+        byLink.set(videoUrl, item);
+        result.push(item);
+      }
+    }
+
+    return result;
   }
 
-  private mapAnimeThemes(themes: AnimeTheme[]): AnimeThemeItem[] {
-    return themes.map((t) => ({
-      slug: t.slug,
-      type: t.type,
-      videoUrl: t.animethemeentries[0]?.videos[0]?.link ?? null,
-      spoiler: t.animethemeentries[0]?.spoiler ?? false,
-    }));
+  /** Prefiere la versión sin créditos (nc) con mayor resolución; si no hay, la mayor resolución. */
+  private pickBestVideo(videos: AnimeThemesVideo[]): AnimeThemesVideo | null {
+    const usable = videos.filter((v) => v.link || v.basename);
+    if (usable.length === 0) return null;
+
+    const noCredits = usable.filter((v) => v.nc === true);
+    const pool = noCredits.length > 0 ? noCredits : usable;
+
+    return pool.reduce((best, v) =>
+      (v.resolution ?? 0) > (best.resolution ?? 0) ? v : best,
+    );
+  }
+
+  private buildThemeVideoUrl(video: AnimeThemesVideo): string | null {
+    if (video.link) return video.link;
+    if (!video.basename) return null;
+
+    const file = video.basename.endsWith('.webm')
+      ? video.basename
+      : `${video.basename}.webm`;
+    return `https://v.animethemes.moe/${file}`;
+  }
+
+  /** "OP1 · Yuusha (ep. 1-16)" / "ED1 v3 · Aoi (ep. 28)" */
+  private buildThemeLabel(
+    slug: string,
+    versionToShow: number | null,
+    songTitle: string | null,
+    episodes: string | null,
+  ): string {
+    let label = slug;
+    if (versionToShow !== null) label += ` v${versionToShow}`;
+    if (songTitle) label += ` · ${songTitle}`;
+    if (episodes) label += ` (ep. ${episodes})`;
+    return label;
   }
 
   private async searchTmdbTitle(
@@ -751,48 +1120,43 @@ export class AnimeService {
     isMovie: boolean,
     endpoint: string,
   ): Promise<number | null> {
-    try {
-      const params: Record<string, unknown> = {
-        query: title,
-        language: 'es-ES',
-      };
-      if (year)
-        params[isMovie ? 'primary_release_year' : 'first_air_date_year'] = year;
+    const params: Record<string, unknown> = {
+      query: title,
+      language: 'es-ES',
+    };
+    if (year)
+      params[isMovie ? 'primary_release_year' : 'first_air_date_year'] = year;
 
-      if (isMovie) {
-        const res = await this.tmdb.get<TmdbMovieSearchResponse>(
-          endpoint,
-          params,
-        );
-        this.logger.info('TMDB movie search', {
-          title,
-          total: res.results.length,
-        });
-        return (
-          this.findBestTmdbMovieMatch(
-            res.results,
-            year,
-            romajiTitle,
-            englishTitle,
-          )?.id ?? null
-        );
-      } else {
-        const res = await this.tmdb.get<TmdbSearchResponse>(endpoint, params);
-        this.logger.info('TMDB search', { title, total: res.results.length });
-        return (
-          this.findBestTmdbMatch(
-            res.results,
-            year,
-            romajiTitle,
-            englishTitle,
-            countryOfOrigin,
-          )?.id ?? null
-        );
-      }
-    } catch (err) {
-      this.logger.warn('TMDB search failed', { title, error: err as unknown });
-      return null;
+    if (isMovie) {
+      const res = await this.tmdb.get<TmdbMovieSearchResponse>(
+        endpoint,
+        params,
+      );
+      this.logger.info('TMDB movie search', {
+        title,
+        total: res.results.length,
+      });
+      return (
+        this.findBestTmdbMovieMatch(
+          res.results,
+          year,
+          romajiTitle,
+          englishTitle,
+        )?.id ?? null
+      );
     }
+
+    const res = await this.tmdb.get<TmdbSearchResponse>(endpoint, params);
+    this.logger.info('TMDB search', { title, total: res.results.length });
+    return (
+      this.findBestTmdbMatch(
+        res.results,
+        year,
+        romajiTitle,
+        englishTitle,
+        countryOfOrigin,
+      )?.id ?? null
+    );
   }
 
   private findBestTmdbMovieMatch(
@@ -898,5 +1262,53 @@ export class AnimeService {
     }
 
     return best.result;
+  }
+
+  /**
+   * Devuelve el tráiler de AniList solo si es de YouTube y su id es válido.
+   * Algunos ids llegan con caracteres de control (p. ej. "LHtdKWJdif4\t").
+   */
+  private sanitizeTrailer(
+    trailer: { id: string; site: string; thumbnail: string } | null,
+  ): { id: string; site: string; thumbnail: string } | null {
+    if (!trailer || trailer.site?.toLowerCase() !== 'youtube') return null;
+
+    const id = trailer.id?.trim();
+    if (!id || !/^[\w-]{11}$/.test(id)) return null;
+
+    return { id, site: 'youtube', thumbnail: trailer.thumbnail };
+  }
+
+  /**
+   * Quita sufijos de temporada del final del título:
+   * "OSHI NO KO Season 3" → "OSHI NO KO", "[Oshi no Ko] 3rd Season" → "[Oshi no Ko]".
+   * Devuelve null si no hay nada que quitar.
+   */
+  private stripSeasonSuffix(title: string): string | null {
+    const patterns = [
+      /\s+(?:the\s+)?final\s+season$/i,
+      /\s+\d+(?:st|nd|rd|th)\s+season$/i,
+      /\s+season\s+\d+$/i,
+      /\s+(?:part|cour)\s+\d+$/i,
+      /\s+(?:ii|iii|iv)$/i,
+    ];
+
+    let result = title.trim();
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const pattern of patterns) {
+        const next = result
+          .replace(pattern, '')
+          .replace(/[\s:–-]+$/, '')
+          .trim();
+        if (next !== result && next.length > 0) {
+          result = next;
+          changed = true;
+        }
+      }
+    }
+
+    return result !== title.trim() ? result : null;
   }
 }

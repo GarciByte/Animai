@@ -13,8 +13,8 @@ import { CacheService } from './common/cache/cache.service';
 import { AnilistClient } from './common/http/anilist/anilist.client';
 import { AnimeThemesClient } from './common/http/animethemes/animethemes.client';
 import { HttpClientsModule } from './common/http/http-clients.module';
-import { JikanClient } from './common/http/jikan/jikan.client';
 import { OpenRouterClient } from './common/http/openrouter/openrouter.client';
+import { TenraiClient } from './common/http/tenrai/tenrai.client';
 import { TmdbClient } from './common/http/tmdb/tmdb.client';
 import { HttpLoggerMiddleware } from './common/logger/http-logger.middleware';
 import { winstonConfig } from './common/logger/logger.config';
@@ -55,7 +55,7 @@ import { CharacterModule } from './modules/character/character.module';
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     CacheService,
     AnilistClient,
-    JikanClient,
+    TenraiClient,
     TmdbClient,
     AnimeThemesClient,
     OpenRouterClient,

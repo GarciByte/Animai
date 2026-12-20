@@ -13,7 +13,7 @@ import { FuzzyDateDto } from './common.dto';
 export class TitleDto {
   @ApiProperty()
   @IsString()
-  romaji: string;
+  romaji!: string;
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
@@ -24,7 +24,7 @@ export class TitleDto {
 export class TagDto {
   @ApiProperty()
   @IsString()
-  name: string;
+  name!: string;
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
@@ -35,27 +35,27 @@ export class TagDto {
 export class StudioDto {
   @ApiProperty()
   @IsString()
-  name: string;
+  name!: string;
 }
 
 export class CharacterRefDto {
   @ApiProperty()
   @IsString()
-  name: string;
+  name!: string;
 
   @ApiProperty()
   @IsString()
-  role: string;
+  role!: string;
 }
 
 export class RelationRefDto {
   @ApiProperty()
   @IsString()
-  title: string;
+  title!: string;
 
   @ApiProperty()
   @IsString()
-  relationType: string;
+  relationType!: string;
 }
 
 export class AnalyzeAnimeDataDto {
@@ -63,12 +63,12 @@ export class AnalyzeAnimeDataDto {
     description: 'AniList media ID, usado como parte de la clave de caché',
   })
   @IsInt()
-  id: number;
+  id!: number;
 
   @ApiProperty({ type: TitleDto })
   @ValidateNested()
   @Type(() => TitleDto)
-  title: TitleDto;
+  title!: TitleDto;
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
@@ -193,10 +193,10 @@ export class AnalyzeAnimeDto {
   @ApiProperty({ type: CharacterDto })
   @ValidateNested()
   @Type(() => CharacterDto)
-  character: CharacterDto;
+  character!: CharacterDto;
 
   @ApiProperty({ type: AnalyzeAnimeDataDto })
   @ValidateNested()
   @Type(() => AnalyzeAnimeDataDto)
-  anime: AnalyzeAnimeDataDto;
+  anime!: AnalyzeAnimeDataDto;
 }

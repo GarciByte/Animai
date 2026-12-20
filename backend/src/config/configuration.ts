@@ -7,7 +7,7 @@ export default () => ({
     limit: parseInt(process.env.THROTTLE_LIMIT ?? '20', 10),
   },
   anilist: { apiUrl: process.env.ANILIST_API_URL },
-  jikan: { apiUrl: process.env.JIKAN_API_URL },
+  tenrai: { apiUrl: process.env.TENRAI_API_URL },
   animethemes: { apiUrl: process.env.ANIMETHEMES_API_URL },
   tmdb: {
     apiUrl: process.env.TMDB_API_URL,

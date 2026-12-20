@@ -99,10 +99,10 @@ export class CharacterService {
         CHARACTER_DETAIL_QUERY,
         { id },
       );
-    } catch (err) {
+    } catch (err: unknown) {
       this.logger.error('AniList character detail fetch failed', {
         id,
-        error: err as unknown,
+        error: err instanceof Error ? err.message : String(err),
       });
       throw new NotFoundException(`Personaje con ID ${id} no encontrado`);
     }

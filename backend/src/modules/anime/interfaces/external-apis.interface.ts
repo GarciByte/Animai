@@ -1,34 +1,34 @@
-// ── Jikan ────────────────────────────────────────────────────────
+// ── Tenrai ────────────────────────────────────────────────────────
 
-export interface JikanImage {
+export interface TenraiImage {
   image_url: string | null;
   large_image_url: string | null;
 }
 
-export interface JikanNewsItem {
+export interface TenraiNewsItem {
   mal_id: number;
   title: string;
   url: string;
-  images: { jpg: JikanImage } | null;
+  images: { jpg: TenraiImage } | null;
   date: string;
   author_username: string;
   intro: string;
 }
 
-export interface JikanNewsResponse {
-  data: JikanNewsItem[];
+export interface TenraiNewsResponse {
+  data: TenraiNewsItem[];
 }
 
-export interface JikanPictureItem {
-  jpg: JikanImage;
-  webp: JikanImage | null;
+export interface TenraiPictureItem {
+  jpg: TenraiImage;
+  webp: TenraiImage | null;
 }
 
-export interface JikanPicturesResponse {
-  data: JikanPictureItem[];
+export interface TenraiPicturesResponse {
+  data: TenraiPictureItem[];
 }
 
-export interface JikanReviewItem {
+export interface TenraiReviewItem {
   mal_id: number;
   url: string;
   date: string;
@@ -40,15 +40,15 @@ export interface JikanReviewItem {
   user: {
     username: string;
     url: string;
-    images: { jpg: JikanImage } | null;
+    images: { jpg: TenraiImage } | null;
   };
 }
 
-export interface JikanReviewsResponse {
-  data: JikanReviewItem[];
+export interface TenraiReviewsResponse {
+  data: TenraiReviewItem[];
 }
 
-export interface JikanPromoItem {
+export interface TenraiPromoItem {
   title: string;
   trailer: {
     youtube_id: string | null;
@@ -61,7 +61,7 @@ export interface JikanPromoItem {
   };
 }
 
-export interface JikanMusicVideoItem {
+export interface TenraiMusicVideoItem {
   title: string;
   video: {
     youtube_id: string | null;
@@ -72,51 +72,60 @@ export interface JikanMusicVideoItem {
   meta: { title: string | null; author: string | null };
 }
 
-export interface JikanVideosResponse {
+export interface TenraiVideosResponse {
   data: {
-    promo: JikanPromoItem[];
-    music_videos: JikanMusicVideoItem[];
+    promo: TenraiPromoItem[];
+    music_videos: TenraiMusicVideoItem[];
   };
 }
 
-// ── AnimeThemes ──────────────────────────────────────────────────
+// ── AnimeThemes (GraphQL) ────────────────────────────────────────
 
 export interface AnimeThemesVideo {
-  resolution: number;
-  link: string;
+  link: string | null;
+  basename: string | null;
+  resolution: number | null;
+  nc: boolean | null;
 }
 
 export interface AnimeThemesEntry {
-  spoiler: boolean;
-  videos: AnimeThemesVideo[];
+  id: string | number;
+  episodes: string | null;
+  nsfw: boolean | null;
+  spoiler: boolean | null;
+  version: number | null;
+  videos: { nodes: AnimeThemesVideo[] } | null;
 }
 
-export interface AnimeTheme {
-  id: number;
+export interface AnimeThemesTheme {
+  sequence: number | null;
   slug: string;
   type: 'OP' | 'ED';
-  animethemeentries: AnimeThemesEntry[];
+  song: { title: { romaji: string | null } | null } | null;
+  entries: AnimeThemesEntry[] | null;
 }
 
-export interface AnimeThemesAnimeDetail {
-  name: string;
+export interface AnimeThemesAnime {
   slug: string;
-  animethemes?: AnimeTheme[];
+  themes: AnimeThemesTheme[] | null;
 }
 
-export interface AnimeThemesAnimeResponse {
-  anime?: AnimeThemesAnimeDetail;
+// filterAnimeByExternalSite → lista (vacía si no existe; NO es un error)
+export interface AnimeThemesByExternalSiteResponse {
+  filterAnimeByExternalSite: AnimeThemesAnime[];
 }
 
-export interface AnimeThemesSearchItem {
-  name: string;
-  slug: string;
-  year: number | null;
-  animethemes?: AnimeTheme[];
+// anime(slug: …) → null si no existe
+export interface AnimeThemesBySlugResponse {
+  anime: AnimeThemesAnime | null;
 }
 
 export interface AnimeThemesSearchResponse {
-  anime?: AnimeThemesSearchItem[];
+  search: {
+    anime: {
+      data: { slug: string; title: { romaji: string | null } | null }[];
+    };
+  };
 }
 
 // ── TMDB ─────────────────────────────────────────────────────────

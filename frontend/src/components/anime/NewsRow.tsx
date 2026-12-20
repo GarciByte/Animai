@@ -26,6 +26,7 @@ function NewsCard({ item }: { item: AnimeNewsItem }) {
                         alt={item.title}
                         fill
                         sizes="256px"
+                        referrerPolicy="no-referrer"
                         className="object-cover"
                         onError={() => setImageError(true)}
                     />

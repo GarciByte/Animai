@@ -13,7 +13,7 @@ import { FuzzyDateDto } from './common.dto';
 export class CharacterAppearanceDto {
   @ApiProperty()
   @IsString()
-  title: string;
+  title!: string;
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
@@ -22,7 +22,7 @@ export class CharacterAppearanceDto {
 
   @ApiProperty()
   @IsString()
-  role: string;
+  role!: string;
 }
 
 export class AnalyzeCharacterDataDto {
@@ -30,11 +30,11 @@ export class AnalyzeCharacterDataDto {
     description: 'AniList character ID, usado como parte de la clave de caché',
   })
   @IsInt()
-  id: number;
+  id!: number;
 
   @ApiProperty()
   @IsString()
-  name: string;
+  name!: string;
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
@@ -99,7 +99,7 @@ export class AnalyzeCharacterDto {
   })
   @ValidateNested()
   @Type(() => CharacterDto)
-  character: CharacterDto;
+  character!: CharacterDto;
 
   @ApiProperty({
     type: AnalyzeCharacterDataDto,
@@ -107,5 +107,5 @@ export class AnalyzeCharacterDto {
   })
   @ValidateNested()
   @Type(() => AnalyzeCharacterDataDto)
-  targetCharacter: AnalyzeCharacterDataDto;
+  targetCharacter!: AnalyzeCharacterDataDto;
 }

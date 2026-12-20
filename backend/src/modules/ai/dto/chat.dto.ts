@@ -15,20 +15,20 @@ import { CharacterDto } from './character.dto';
 export class ChatMessageDto {
   @ApiProperty({ enum: ['user', 'assistant'] })
   @IsIn(['user', 'assistant'])
-  role: 'user' | 'assistant';
+  role!: 'user' | 'assistant';
 
   @ApiProperty()
   @IsString()
   @IsNotEmpty()
   @MaxLength(4000)
-  content: string;
+  content!: string;
 }
 
 export class ChatDto {
   @ApiProperty({ type: CharacterDto })
   @ValidateNested()
   @Type(() => CharacterDto)
-  character: CharacterDto;
+  character!: CharacterDto;
 
   @ApiProperty({
     type: [ChatMessageDto],
@@ -40,5 +40,5 @@ export class ChatDto {
   @ArrayMaxSize(30)
   @ValidateNested({ each: true })
   @Type(() => ChatMessageDto)
-  messages: ChatMessageDto[];
+  messages!: ChatMessageDto[];
 }

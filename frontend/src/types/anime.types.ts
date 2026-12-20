@@ -39,6 +39,14 @@ export type QuickFilter =
   | "TOP_AIRING"
   | "TOP_UPCOMING";
 
+export type AnimeDetailBlock =
+  | "news"
+  | "pictures"
+  | "reviews"
+  | "promoVideos"
+  | "themes"
+  | "tmdb";
+
 // ── Request: parámetros de búsqueda ─────────────────────────────────
 
 export interface SearchAnimeParams {
@@ -178,10 +186,16 @@ export interface AnimePromoVideo {
 }
 
 export interface AnimeThemeItem {
-  slug: string;
-  type: 'OP' | 'ED';
+  id: string; // id de la versión (entry); sirve de key en React
+  slug: string; // "OP1", "ED2"…
+  type: "OP" | "ED";
+  label: string; // "OP1 · Yuusha (ep. 1-16)"
+  songTitle: string | null;
+  episodes: string | null; // "1-16"
+  version: number | null;
   videoUrl: string | null;
   spoiler: boolean;
+  nsfw: boolean;
 }
 
 export interface AnimeDetailResponse {
@@ -223,4 +237,5 @@ export interface AnimeDetailResponse {
   descriptionEs: string | null;
   posters: string[] | null;
   backdrops: string[] | null;
+  unavailable: AnimeDetailBlock[];
 }

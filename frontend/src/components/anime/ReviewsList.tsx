@@ -20,16 +20,28 @@ function scoreColor(score: number): string {
 }
 
 function ReviewCard({ review, onExpand }: { review: AnimeReview; onExpand: () => void }) {
+    const [avatarError, setAvatarError] = useState(false);
     const isLong = review.review.length > PREVIEW_LENGTH;
     const preview = isLong ? `${review.review.slice(0, PREVIEW_LENGTH)}…` : review.review;
 
     return (
         <div className="rounded-lg border border-border bg-card p-4">
             <div className="mb-2 flex items-center gap-2">
-                {review.user.imageUrl && (
-                    <Image src={review.user.imageUrl} alt={review.user.username} width={28} height={28} className="h-7 w-7 rounded-full object-cover" />
+                {review.user.imageUrl && !avatarError ? (
+                    <Image
+                        src={review.user.imageUrl}
+                        alt={review.user.username}
+                        width={28}
+                        height={28}
+                        referrerPolicy="no-referrer"
+                        onError={() => setAvatarError(true)}
+                        className="h-7 w-7 rounded-full object-cover"
+                    />
+                ) : (
+                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-accent/20 text-xs font-bold text-accent">
+                        {review.user.username.charAt(0).toUpperCase()}
+                    </span>
                 )}
-                <span className="text-sm font-medium">{review.user.username}</span>
                 <span className={`ml-auto rounded-full px-2.5 py-1 text-xs font-bold ${scoreColor(review.score)}`}>
                     {review.score}/10
                 </span>

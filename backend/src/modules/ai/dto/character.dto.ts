@@ -7,21 +7,21 @@ export class CharacterDto {
   })
   @IsString()
   @MaxLength(150)
-  characterName: string;
+  characterName!: string;
 
   @ApiProperty({
     description: 'Nombre del anime al que pertenece el personaje',
   })
   @IsString()
   @MaxLength(150)
-  animeName: string;
+  animeName!: string;
 
   @ApiProperty({
     description: 'Descripción de personalidad usada para mantener el papel',
   })
   @IsString()
   @MaxLength(2000)
-  characterDescription: string;
+  characterDescription!: string;
 
   @ApiPropertyOptional({
     description:

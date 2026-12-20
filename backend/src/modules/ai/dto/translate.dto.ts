@@ -18,7 +18,7 @@ export enum TranslationContext {
 export class TranslateAnimeContextDto {
   @ApiProperty({ description: 'Título del anime al que pertenece el texto' })
   @IsString()
-  title: string;
+  title!: string;
 
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()
@@ -42,7 +42,7 @@ export class TranslateCharacterContextDto {
     description: 'Nombre del personaje al que pertenece el texto',
   })
   @IsString()
-  name: string;
+  name!: string;
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
@@ -65,7 +65,7 @@ export class TranslateDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(5000)
-  text: string;
+  text!: string;
 
   @ApiPropertyOptional({
     enum: TranslationContext,

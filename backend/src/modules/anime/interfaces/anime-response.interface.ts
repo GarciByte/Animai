@@ -81,10 +81,16 @@ export interface AnimePromoVideo {
 }
 
 export interface AnimeThemeItem {
-  slug: string;
+  id: string; // id de la versión (entry); sirve de key en React
+  slug: string; // "OP1", "ED2"…
   type: 'OP' | 'ED';
+  label: string; // "OP1 · Yuusha (ep. 1-16)"
+  songTitle: string | null;
+  episodes: string | null; // "1-16"
+  version: number | null;
   videoUrl: string | null;
   spoiler: boolean;
+  nsfw: boolean;
 }
 
 export interface AnimeDetailResponse {
@@ -132,7 +138,7 @@ export interface AnimeDetailResponse {
     icon: string | null;
   }>;
 
-  // Jikan (null si la API falla)
+  // Tenrai (null si la API falla)
   news: AnimeNewsItem[] | null;
   pictures: AnimePicture[] | null;
   reviews: AnimeReview[] | null;
@@ -145,4 +151,22 @@ export interface AnimeDetailResponse {
   descriptionEs: string | null;
   posters: string[] | null;
   backdrops: string[] | null;
+  // Bloques que fallaron al cargar (vacío si todo fue bien)
+  unavailable: AnimeDetailBlock[];
+}
+
+// Bloques del detalle que pueden fallar de forma independiente
+export type AnimeDetailBlock =
+  | 'news'
+  | 'pictures'
+  | 'reviews'
+  | 'promoVideos'
+  | 'themes'
+  | 'tmdb';
+
+// Resultado de cargar una fuente opcional. Nunca lanza: si falla, `failed` lo dice.
+export interface SourceResult<T> {
+  data: T | null;
+  failed: AnimeDetailBlock[];
+  ttl?: number; // TTL de caché propio de este resultado (opcional)
 }

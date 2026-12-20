@@ -18,10 +18,13 @@ export function useCharacterSearch() {
   // Snapshot de la query con la que se hizo la última petición real;
   // loadMore pagina siempre sobre esta, no sobre texto a medio escribir
   const activeQueryRef = useRef("");
+  // Contador de peticiones: solo la última tiene derecho a actualizar la pantalla
+  const requestIdRef = useRef(0);
 
   const isInitialLoading = isLoading && items.length === 0;
 
   const performSearch = useCallback(async (q: string) => {
+    const requestId = ++requestIdRef.current;
     activeQueryRef.current = q;
 
     setIsLoading(true);
@@ -36,16 +39,19 @@ export function useCharacterSearch() {
         page: 1,
         perPage: 20,
       });
+      if (requestId !== requestIdRef.current) return; // llegó tarde: hay una búsqueda más nueva
       setItems(result.data);
       setHasNextPage(result.pageInfo.hasNextPage);
     } catch (err) {
+      if (requestId !== requestIdRef.current) return;
       const message =
         err instanceof ApiError
           ? err.message
           : "Error inesperado al cargar los personajes";
       setError(message);
     } finally {
-      setIsLoading(false);
+      // Solo la petición vigente apaga el indicador de carga
+      if (requestId === requestIdRef.current) setIsLoading(false);
     }
   }, []);
 
@@ -64,6 +70,7 @@ export function useCharacterSearch() {
   const loadMore = useCallback(async () => {
     if (isLoading || !hasNextPage) return;
 
+    const requestId = requestIdRef.current; // búsqueda vigente cuando empieza
     const nextPage = currentPage + 1;
     setIsLoading(true);
 
@@ -73,6 +80,7 @@ export function useCharacterSearch() {
         page: nextPage,
         perPage: 20,
       });
+      if (requestId !== requestIdRef.current) return; // la búsqueda cambió mientras tanto
 
       setItems((prev) => {
         const existingIds = new Set(prev.map((item) => item.id));
@@ -84,13 +92,14 @@ export function useCharacterSearch() {
       setHasNextPage(result.pageInfo.hasNextPage);
       setCurrentPage(nextPage);
     } catch (err) {
+      if (requestId !== requestIdRef.current) return;
       const message =
         err instanceof ApiError
           ? err.message
           : "Error al cargar más personajes";
       setError(message);
     } finally {
-      setIsLoading(false);
+      if (requestId === requestIdRef.current) setIsLoading(false);
     }
   }, [currentPage, hasNextPage, isLoading]);
 

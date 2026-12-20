@@ -13,13 +13,14 @@ import { ReviewsList } from '@/components/anime/ReviewsList';
 import { NewsRow } from '@/components/anime/NewsRow';
 import { RecommendationsRow } from '@/components/anime/RecommendationsRow';
 import { ExternalLinksRow } from '@/components/anime/ExternalLinksRow';
+import { UnavailableNotice } from '@/components/anime/UnavailableNotice';
 
 interface AnimeDetailViewProps {
     animeId: number;
 }
 
 export function AnimeDetailView({ animeId }: AnimeDetailViewProps) {
-    const { anime, isLoading, error } = useAnimeDetail(animeId);
+    const { anime, isLoading, isRefreshing, error, retry } = useAnimeDetail(animeId);
 
     // Sube al principio de la página al navegar a otro anime
     useEffect(() => {
@@ -53,6 +54,11 @@ export function AnimeDetailView({ animeId }: AnimeDetailViewProps) {
         <div className="mx-auto flex max-w-6xl flex-col gap-8 px-4 pt-6 pb-24">
             <AnimeHero anime={anime} />
             <AnimeInfoGrid anime={anime} />
+            <UnavailableNotice
+                blocks={anime.unavailable ?? []}
+                isRetrying={isRefreshing}
+                onRetry={() => void retry()}
+            />
             <RelationsRow relations={anime.relations} />
             <CharactersRow characters={anime.characters} />
             <PromoVideosRow anime={anime} />

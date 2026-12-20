@@ -7,7 +7,7 @@ interface PromoVideosRowProps {
 
 export function PromoVideosRow({ anime }: PromoVideosRowProps) {
     const hasPromoVideos = Boolean(anime.promoVideos?.length);
-    // El trailer de AniList solo se muestra si Jikan no trajo ninguno
+    // El trailer de AniList solo se muestra si Tenrai no trajo ninguno
     const showAnilistTrailer = !hasPromoVideos && anime.trailer?.site === 'youtube';
 
     if (!hasPromoVideos && !showAnilistTrailer) return null;

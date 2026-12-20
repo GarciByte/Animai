@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import { animeService } from "@/services/anime.service";
 import { ApiError } from "@/lib/api";
 import { AnimeListItem, SearchAnimeParams } from "@/types/anime.types";
@@ -10,6 +10,8 @@ const DEFAULT_FILTERS: SearchAnimeParams = {
   perPage: 20,
 };
 
+const FILTER_DEBOUNCE_MS = 600;
+
 export function useAnimeSearch() {
   const [items, setItems] = useState<AnimeListItem[]>([]);
   const [filters, setFilters] = useState<SearchAnimeParams>(DEFAULT_FILTERS);
@@ -17,6 +19,21 @@ export function useAnimeSearch() {
   const [hasNextPage, setHasNextPage] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
+
+  // Contador de peticiones: solo la última tiene derecho a actualizar la pantalla
+  const requestIdRef = useRef(0);
+  // Temporizador del debounce de los filtros
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelPendingSearch = useCallback(() => {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+  }, []);
+
+  // Al desmontar, no dejar un temporizador colgando
+  useEffect(() => cancelPendingSearch, [cancelPendingSearch]);
 
   // Refleja siempre el estado `filters` más reciente, de forma síncrona.
   // applyFilter/updateQuery lo usan para calcular el "next" sin
@@ -30,29 +47,37 @@ export function useAnimeSearch() {
 
   const isInitialLoading = isLoading && items.length === 0;
 
-  const performSearch = useCallback(async (params: SearchAnimeParams) => {
-    activeFiltersRef.current = params;
+  const performSearch = useCallback(
+    async (params: SearchAnimeParams) => {
+      cancelPendingSearch();
+      const requestId = ++requestIdRef.current;
+      activeFiltersRef.current = params;
 
-    setIsLoading(true);
-    setError(null);
-    setItems([]);
-    setCurrentPage(1);
-    setHasNextPage(false);
+      setIsLoading(true);
+      setError(null);
+      setItems([]);
+      setCurrentPage(1);
+      setHasNextPage(false);
 
-    try {
-      const result = await animeService.searchAnime({ ...params, page: 1 });
-      setItems(result.data);
-      setHasNextPage(result.pageInfo.hasNextPage);
-    } catch (err) {
-      const message =
-        err instanceof ApiError
-          ? err.message
-          : "Error inesperado al cargar los animes";
-      setError(message);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+      try {
+        const result = await animeService.searchAnime({ ...params, page: 1 });
+        if (requestId !== requestIdRef.current) return; // llegó tarde: hay una búsqueda más nueva
+        setItems(result.data);
+        setHasNextPage(result.pageInfo.hasNextPage);
+      } catch (err) {
+        if (requestId !== requestIdRef.current) return;
+        const message =
+          err instanceof ApiError
+            ? err.message
+            : "Error inesperado al cargar los animes";
+        setError(message);
+      } finally {
+        // Solo la petición vigente apaga el indicador de carga
+        if (requestId === requestIdRef.current) setIsLoading(false);
+      }
+    },
+    [cancelPendingSearch],
+  );
 
   // Carga inicial / recarga manteniendo los filtros tal cual están.
   // La usa solo el useEffect de montaje en HomeView.
@@ -81,10 +106,16 @@ export function useAnimeSearch() {
     ) => {
       const next = { ...filtersRef.current, [key]: value };
       filtersRef.current = next;
-      setFilters(next);
-      void performSearch(next);
+      setFilters(next); // el filtro se ve marcado al instante
+
+      // La búsqueda espera a que el usuario deje de tocar filtros
+      cancelPendingSearch();
+      debounceRef.current = setTimeout(() => {
+        debounceRef.current = null;
+        void performSearch(next);
+      }, FILTER_DEBOUNCE_MS);
     },
-    [performSearch],
+    [performSearch, cancelPendingSearch],
   );
 
   // Solo actualiza el texto del buscador por nombre, SIN buscar todavía.
@@ -98,6 +129,7 @@ export function useAnimeSearch() {
   const loadMore = useCallback(async () => {
     if (isLoading || !hasNextPage) return;
 
+    const requestId = requestIdRef.current; // búsqueda vigente cuando empieza
     const nextPage = currentPage + 1;
     setIsLoading(true);
 
@@ -106,24 +138,24 @@ export function useAnimeSearch() {
         ...activeFiltersRef.current,
         page: nextPage,
       });
+      if (requestId !== requestIdRef.current) return; // los filtros cambiaron mientras tanto
 
       setItems((prev) => {
-        // Evita IDs duplicados si AniList repite algún resultado entre páginas
         const existingIds = new Set(prev.map((item) => item.id));
         const newItems = result.data.filter(
           (item) => !existingIds.has(item.id),
         );
         return [...prev, ...newItems];
       });
-
       setHasNextPage(result.pageInfo.hasNextPage);
       setCurrentPage(nextPage);
     } catch (err) {
+      if (requestId !== requestIdRef.current) return;
       const message =
         err instanceof ApiError ? err.message : "Error al cargar más animes";
       setError(message);
     } finally {
-      setIsLoading(false);
+      if (requestId === requestIdRef.current) setIsLoading(false);
     }
   }, [currentPage, hasNextPage, isLoading]);
 
