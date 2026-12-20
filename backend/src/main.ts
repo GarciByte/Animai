@@ -1,16 +1,26 @@
 import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { WINSTON_MODULE_NEST_PROVIDER } from 'nest-winston';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, {
+  // NestExpressApplication: da acceso a app.set() de Express
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bufferLogs: true, // Acumula logs hasta que Winston esté listo
   });
 
   // Reemplaza el logger interno de NestJS por Winston
   app.useLogger(app.get(WINSTON_MODULE_NEST_PROVIDER));
+
+  // Detrás del proxy de Render, req.ip sería la IP del proxy y todos los
+  // usuarios compartirían el mismo cupo del rate limit. TRUST_PROXY indica
+  // cuántos proxies hay delante (0 = ninguno, como en local).
+  const trustProxyHops = parseInt(process.env.TRUST_PROXY ?? '0', 10);
+  if (trustProxyHops > 0) {
+    app.set('trust proxy', trustProxyHops);
+  }
 
   const config = app.get(ConfigService);
 

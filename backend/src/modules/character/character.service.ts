@@ -2,6 +2,7 @@ import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
 import { Logger } from 'winston';
 import { CacheService } from '../../common/cache/cache.service';
+import { getWithStaleFallback } from '../../common/cache/stale-cache';
 import { AnilistClient } from '../../common/http/anilist/anilist.client';
 import { SearchCharacterDto } from './dto/search-character.dto';
 import {
@@ -20,6 +21,11 @@ import {
   CHARACTER_DETAIL_QUERY,
   SEARCH_CHARACTERS_QUERY,
 } from './queries/character.queries';
+
+const LIST_TTL = 600; // listas: fresco 10 min
+const LIST_STALE_TTL = 6 * 3600; // y copia antigua hasta 6 h
+const DETAIL_TTL = 3600; // detalle: fresco 1 h
+const DETAIL_STALE_TTL = 24 * 3600; // y copia antigua hasta 24 h
 
 @Injectable()
 export class CharacterService {
@@ -51,65 +57,74 @@ export class CharacterService {
     };
 
     const cacheKey = this.buildCacheKey('character:search', variables);
-    const cached = await this.cache.get<CharacterSearchResponse>(cacheKey);
-    if (cached) {
-      this.logger.debug('Cache hit: character search', { cacheKey });
-      return cached;
-    }
 
-    this.logger.info('Fetching character list from AniList', { variables });
+    return getWithStaleFallback<CharacterSearchResponse>(
+      this.cache,
+      this.logger,
+      {
+        key: cacheKey,
+        label: 'AniList lista de personajes',
+        freshTtl: LIST_TTL,
+        staleTtl: LIST_STALE_TTL,
+        fetch: async () => {
+          this.logger.info('Fetching character list from AniList', {
+            variables,
+          });
 
-    const data = await this.anilist.query<AnilistCharacterSearchData>(
-      SEARCH_CHARACTERS_QUERY,
-      variables,
+          const data = await this.anilist.query<AnilistCharacterSearchData>(
+            SEARCH_CHARACTERS_QUERY,
+            variables,
+          );
+
+          return {
+            data: data.Page.characters.map((c) => ({
+              id: c.id,
+              name: c.name.full,
+              image: c.image.large,
+              // El primer anime no-adulto de la lista de obras del personaje,
+              // ordenada por popularidad
+              mediaTitle:
+                c.media.nodes.find((n) => !n.isAdult)?.title.romaji ?? null,
+            })),
+            pageInfo: data.Page.pageInfo,
+          };
+        },
+      },
     );
-
-    const result: CharacterSearchResponse = {
-      data: data.Page.characters.map((c) => ({
-        id: c.id,
-        name: c.name.full,
-        image: c.image.large,
-        // El primer anime no-adulto de la lista de obras del personaje,
-        // ordenada por popularidad
-        mediaTitle: c.media.nodes.find((n) => !n.isAdult)?.title.romaji ?? null,
-      })),
-      pageInfo: data.Page.pageInfo,
-    };
-
-    await this.cache.set(cacheKey, result, 300); // 5 minutos
-    return result;
   }
 
   // ── Detail ────────────────────────────────────────────────────────
 
   async getCharacterDetail(id: number): Promise<CharacterDetailResponse> {
-    const cacheKey = `character:detail:${id}`;
+    return getWithStaleFallback<CharacterDetailResponse>(
+      this.cache,
+      this.logger,
+      {
+        key: `character:detail:${id}`,
+        label: 'AniList personaje',
+        freshTtl: DETAIL_TTL,
+        staleTtl: DETAIL_STALE_TTL,
+        fetch: async () => {
+          this.logger.info('Fetching character detail from AniList', { id });
 
-    const cached = await this.cache.get<CharacterDetailResponse>(cacheKey);
-    if (cached) {
-      this.logger.debug('Cache hit: character detail', { id });
-      return cached;
-    }
-
-    this.logger.info('Fetching character detail from AniList', { id });
-
-    let data: AnilistCharacterDetailData;
-    try {
-      data = await this.anilist.query<AnilistCharacterDetailData>(
-        CHARACTER_DETAIL_QUERY,
-        { id },
-      );
-    } catch (err: unknown) {
-      this.logger.error('AniList character detail fetch failed', {
-        id,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      throw new NotFoundException(`Personaje con ID ${id} no encontrado`);
-    }
-
-    const result = this.buildDetailResponse(data.Character);
-    await this.cache.set(cacheKey, result, 3600); // 1 hora
-    return result;
+          try {
+            const data = await this.anilist.query<AnilistCharacterDetailData>(
+              CHARACTER_DETAIL_QUERY,
+              { id },
+            );
+            return this.buildDetailResponse(data.Character);
+          } catch (err) {
+            // Solo un 404 real significa "no existe"; un 429 o un 5xx siguen su camino
+            if (err instanceof NotFoundException) {
+              throw new NotFoundException(
+                `Personaje con ID ${id} no encontrado`,
+              );
+            }
+            throw err;
+          }
+        },
+      },
+    );
   }
 
   // ── Private: Build response ───────────────────────────────────────

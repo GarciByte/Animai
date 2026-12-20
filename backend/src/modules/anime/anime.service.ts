@@ -7,6 +7,7 @@ import {
 import { WINSTON_MODULE_PROVIDER } from 'nest-winston';
 import { Logger } from 'winston';
 import { CacheService } from '../../common/cache/cache.service';
+import { getWithStaleFallback } from '../../common/cache/stale-cache';
 import { AnilistClient } from '../../common/http/anilist/anilist.client';
 import { AnimeThemesClient } from '../../common/http/animethemes/animethemes.client';
 import { TenraiClient } from '../../common/http/tenrai/tenrai.client';
@@ -75,7 +76,10 @@ interface TmdbBundle {
 }
 
 // ── TTL de caché (segundos) ──────────────────────────────────────
-const MEDIA_TTL = 3600; // AniList
+const MEDIA_TTL = 3600; // AniList (detalle): fresco 1 h
+const MEDIA_STALE_TTL = 24 * 3600; // y copia antigua hasta 24 h
+const LIST_TTL = 600; // listas de búsqueda: fresco 10 min
+const LIST_STALE_TTL = 6 * 3600; // y copia antigua hasta 6 h
 const TENRAI_TTL = 3600;
 const THEMES_TTL = 24 * 3600;
 const THEMES_EMPTY_TTL = 3600; // AnimeThemes sin temas: reintentar antes, por si los añaden
@@ -111,40 +115,39 @@ export class AnimeService {
     const variables = this.resolveSearchVariables(dto);
     const cacheKey = this.buildCacheKey('anime:search', variables);
 
-    const cached = await this.cache.get<AnimeSearchResponse>(cacheKey);
-    if (cached) {
-      this.logger.debug('Cache hit: anime search', { cacheKey });
-      return cached;
-    }
+    return getWithStaleFallback<AnimeSearchResponse>(this.cache, this.logger, {
+      key: cacheKey,
+      label: 'AniList lista de animes',
+      freshTtl: LIST_TTL,
+      staleTtl: LIST_STALE_TTL,
+      fetch: async () => {
+        this.logger.info('Fetching anime list from AniList', { variables });
 
-    this.logger.info('Fetching anime list from AniList', { variables });
+        const data = await this.anilist.query<AnilistSearchData>(
+          SEARCH_ANIME_QUERY,
+          { ...variables, isAdult: false },
+        );
 
-    const data = await this.anilist.query<AnilistSearchData>(
-      SEARCH_ANIME_QUERY,
-      { ...variables, isAdult: false },
-    );
-
-    const result: AnimeSearchResponse = {
-      data: data.Page.media.map((m) => ({
-        id: m.id,
-        title: { romaji: m.title.romaji, english: m.title.english ?? null },
-        coverImage: {
-          large: m.coverImage.large,
-          extraLarge: m.coverImage.extraLarge,
-          color: m.coverImage.color ?? null,
-        },
-        format: m.format ?? null,
-        status: m.status ?? null,
-        episodes: m.episodes ?? null,
-        season: m.season ?? null,
-        seasonYear: m.seasonYear ?? null,
-        averageScore: m.averageScore ?? null,
-      })),
-      pageInfo: data.Page.pageInfo,
-    };
-
-    await this.cache.set(cacheKey, result, 300); // 5 minutos
-    return result;
+        return {
+          data: data.Page.media.map((m) => ({
+            id: m.id,
+            title: { romaji: m.title.romaji, english: m.title.english ?? null },
+            coverImage: {
+              large: m.coverImage.large,
+              extraLarge: m.coverImage.extraLarge,
+              color: m.coverImage.color ?? null,
+            },
+            format: m.format ?? null,
+            status: m.status ?? null,
+            episodes: m.episodes ?? null,
+            season: m.season ?? null,
+            seasonYear: m.seasonYear ?? null,
+            averageScore: m.averageScore ?? null,
+          })),
+          pageInfo: data.Page.pageInfo,
+        };
+      },
+    });
   }
 
   // ── Detail ────────────────────────────────────────────────────────
@@ -232,36 +235,36 @@ export class AnimeService {
 
   // ── Fuente obligatoria: AniList ───────────────────────────────────
 
-  private async getAnilistMedia(
-    id: number,
-  ): Promise<AnilistDetailData['Media']> {
-    const cacheKey = `anime:media:${id}`;
-
-    const cached = await this.cache.get<AnilistDetailData['Media']>(cacheKey);
-    if (cached) {
-      this.logger.debug('Cache hit: AniList media', { id });
-      return cached;
-    }
-
-    this.logger.info('Fetching anime from AniList', { id });
-
-    try {
-      const data = await this.anilist.query<AnilistDetailData>(
-        ANIME_DETAIL_QUERY,
-        {
-          id,
-          isAdult: false,
+  private getAnilistMedia(id: number): Promise<AnilistDetailData['Media']> {
+    return getWithStaleFallback<AnilistDetailData['Media']>(
+      this.cache,
+      this.logger,
+      {
+        key: `anime:media:${id}`,
+        label: 'AniList media',
+        freshTtl: MEDIA_TTL,
+        staleTtl: MEDIA_STALE_TTL,
+        fetch: async () => {
+          this.logger.info('Fetching anime from AniList', { id });
+          try {
+            const data = await this.anilist.query<AnilistDetailData>(
+              ANIME_DETAIL_QUERY,
+              {
+                id,
+                isAdult: false,
+              },
+            );
+            return data.Media;
+          } catch (err) {
+            // Solo un 404 real significa "no existe"
+            if (err instanceof NotFoundException) {
+              throw new NotFoundException(`Anime con ID ${id} no encontrado`);
+            }
+            throw err;
+          }
         },
-      );
-      await this.cache.set(cacheKey, data.Media, MEDIA_TTL);
-      return data.Media;
-    } catch (err) {
-      // Solo un 404 real significa "no existe"; un 429 o un 5xx siguen su camino
-      if (err instanceof NotFoundException) {
-        throw new NotFoundException(`Anime con ID ${id} no encontrado`);
-      }
-      throw err;
-    }
+      },
+    );
   }
 
   // ── Fuentes opcionales ────────────────────────────────────────────
