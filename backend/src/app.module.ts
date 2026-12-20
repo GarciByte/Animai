@@ -31,7 +31,8 @@ import { CharacterModule } from './modules/character/character.module';
       isGlobal: true,
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
-        ttl: config.get<number>('cacheTtl') ?? 300,
+        // TTL por defecto en milisegundos (cacheTtl está en segundos)
+        ttl: (config.get<number>('cacheTtl') ?? 300) * 1000,
       }),
     }),
     WinstonModule.forRoot(winstonConfig),

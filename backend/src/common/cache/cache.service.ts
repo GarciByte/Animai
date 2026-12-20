@@ -10,8 +10,13 @@ export class CacheService {
     return (await this.cache.get<T>(key)) ?? null;
   }
 
-  async set(key: string, value: unknown, ttl?: number): Promise<void> {
-    await this.cache.set(key, value, ttl);
+  async set(key: string, value: unknown, ttlSeconds?: number): Promise<void> {
+    // cache-manager v5+ trabaja en milisegundos; el resto de la app usa segundos
+    await this.cache.set(
+      key,
+      value,
+      ttlSeconds !== undefined ? ttlSeconds * 1000 : undefined,
+    );
   }
 
   async del(key: string): Promise<void> {
