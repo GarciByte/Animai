@@ -91,6 +91,7 @@ export interface AnimeThemeItem {
   videoUrl: string | null;
   spoiler: boolean;
   nsfw: boolean;
+  fallbackUrls: string[];
 }
 
 export interface AnimeDetailResponse {
@@ -157,12 +158,7 @@ export interface AnimeDetailResponse {
 
 // Bloques del detalle que pueden fallar de forma independiente
 export type AnimeDetailBlock =
-  | 'news'
-  | 'pictures'
-  | 'reviews'
-  | 'promoVideos'
-  | 'themes'
-  | 'tmdb';
+  'news' | 'pictures' | 'reviews' | 'promoVideos' | 'themes' | 'tmdb';
 
 // Resultado de cargar una fuente opcional. Nunca lanza: si falla, `failed` lo dice.
 export interface SourceResult<T> {

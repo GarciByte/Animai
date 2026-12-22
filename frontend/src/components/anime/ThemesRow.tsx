@@ -36,7 +36,13 @@ function ThemeCard({ theme }: { theme: AnimeThemeItem }) {
         );
     }
 
-    return <ThemeVideoCard videoUrl={theme.videoUrl} label={theme.label} />;
+    return (
+        <ThemeVideoCard
+            videoUrl={theme.videoUrl}
+            fallbackUrls={theme.fallbackUrls}
+            label={theme.label}
+        />
+    );
 }
 
 export function ThemesRow({ themes }: ThemesRowProps) {

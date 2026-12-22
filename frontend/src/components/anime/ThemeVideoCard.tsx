@@ -5,18 +5,36 @@ import { Play } from 'lucide-react';
 
 interface ThemeVideoCardProps {
     videoUrl: string;
+    fallbackUrls?: string[];
     label: string;
 }
 
-export function ThemeVideoCard({ videoUrl, label }: ThemeVideoCardProps) {
+export function ThemeVideoCard({ videoUrl, fallbackUrls = [], label }: ThemeVideoCardProps) {
     const [isPlaying, setIsPlaying] = useState(false);
+    const [sourceIndex, setSourceIndex] = useState(0);
+
+    const sources = [videoUrl, ...fallbackUrls];
+    const src = sources[sourceIndex];
 
     if (isPlaying) {
         return (
-            <div className="aspect-video w-64 shrink-0 overflow-hidden rounded-lg bg-black">
-                <video src={videoUrl} controls autoPlay playsInline className="h-full w-full">
-                    <track kind="captions" />
-                </video>
+            <div className="flex aspect-video w-64 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black">
+                {src ? (
+                    <video
+                        src={src}
+                        controls
+                        autoPlay
+                        playsInline
+                        onError={() => setSourceIndex((i) => i + 1)}
+                        className="h-full w-full"
+                    >
+                        <track kind="captions" />
+                    </video>
+                ) : (
+                    <p className="px-3 text-center text-xs text-muted">
+                        No se ha podido cargar el vídeo de {label}.
+                    </p>
+                )}
             </div>
         );
     }

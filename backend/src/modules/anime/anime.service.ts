@@ -1024,7 +1024,9 @@ export class AnimeService {
 
       for (const entry of entries) {
         const video = this.pickBestVideo(entry.videos?.nodes ?? []);
-        const videoUrl = video ? this.buildThemeVideoUrl(video) : null;
+        const [videoUrl, ...fallbackUrls] = video
+          ? this.buildThemeVideoUrls(video)
+          : [];
         if (!videoUrl) continue; // sin vídeo no hay nada que enseñar
 
         const spoiler = entry.spoiler === true;
@@ -1067,6 +1069,7 @@ export class AnimeService {
           videoUrl,
           spoiler,
           nsfw,
+          fallbackUrls,
         };
 
         byLink.set(videoUrl, item);
@@ -1090,14 +1093,24 @@ export class AnimeService {
     );
   }
 
-  private buildThemeVideoUrl(video: AnimeThemesVideo): string | null {
-    if (video.link) return video.link;
-    if (!video.basename) return null;
+  /**
+   * URLs candidatas por orden de preferencia: basename, link en https y link original.
+   * El formato de `link` ya cambió una vez sin aviso.
+   */
+  private buildThemeVideoUrls(video: AnimeThemesVideo): string[] {
+    const urls: string[] = [];
 
-    const file = video.basename.endsWith('.webm')
-      ? video.basename
-      : `${video.basename}.webm`;
-    return `https://v.animethemes.moe/${file}`;
+    if (video.basename) {
+      const file = video.basename.endsWith('.webm')
+        ? video.basename
+        : `${video.basename}.webm`;
+      urls.push(`https://v.animethemes.moe/${file}`);
+    }
+    if (video.link) {
+      urls.push(video.link.replace(/^http:/, 'https:'), video.link);
+    }
+
+    return [...new Set(urls)];
   }
 
   /** "OP1 · Yuusha (ep. 1-16)" / "ED1 v3 · Aoi (ep. 28)" */

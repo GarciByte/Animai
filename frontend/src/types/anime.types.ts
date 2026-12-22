@@ -196,6 +196,7 @@ export interface AnimeThemeItem {
   videoUrl: string | null;
   spoiler: boolean;
   nsfw: boolean;
+  fallbackUrls: string[];
 }
 
 export interface AnimeDetailResponse {
