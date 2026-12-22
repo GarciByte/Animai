@@ -33,6 +33,7 @@
     "cache-manager": "^7.2.11",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
+    "isbot": "^5.2.6",
     "nest-winston": "^1.10.2",
     "prettier-plugin-organize-imports": "^4.3.0",
     "reflect-metadata": "^0.2.2",

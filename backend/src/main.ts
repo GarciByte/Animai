@@ -2,8 +2,13 @@ import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
+import { NextFunction, Request, Response } from 'express';
+import { isbot } from 'isbot';
 import { WINSTON_MODULE_NEST_PROVIDER } from 'nest-winston';
 import { AppModule } from './app.module';
+
+// Buscadores a los que sí se permite el acceso
+const ALLOWED_BOTS = /googlebot|bingbot/i;
 
 async function bootstrap() {
   // NestExpressApplication: da acceso a app.set() de Express
@@ -21,6 +26,23 @@ async function bootstrap() {
   if (trustProxyHops > 0) {
     app.set('trust proxy', trustProxyHops);
   }
+
+  // Bloquea bots para que no gasten el cupo de las APIs externas
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    // Los monitores de disponibilidad también son bots
+    if (req.path === '/api/health') return next();
+
+    const userAgent = req.headers['user-agent'] ?? '';
+    const isBlocked =
+      !userAgent || (isbot(userAgent) && !ALLOWED_BOTS.test(userAgent));
+
+    if (isBlocked) {
+      res.status(403).end();
+      return;
+    }
+
+    next();
+  });
 
   const config = app.get(ConfigService);
 
