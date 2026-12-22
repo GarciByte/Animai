@@ -5,13 +5,20 @@ import { useCharacterDetail } from '@/hooks/useCharacterDetail';
 import { CharacterHero } from '@/components/character/CharacterHero';
 import { CharacterInfoGrid } from '@/components/character/CharacterInfoGrid';
 import { CharacterAppearancesSection } from '@/components/character/CharacterAppearancesSection';
+import { useAutoRetry } from '@/hooks/useAutoRetry';
+import { RetryNotice } from '@/components/ui/RetryNotice';
 
 interface CharacterDetailViewProps {
     characterId: number;
 }
 
 export function CharacterDetailView({ characterId }: CharacterDetailViewProps) {
-    const { character: target, isLoading, error } = useCharacterDetail(characterId);
+    const {
+        character: target, isLoading, error, failure, refetch,
+    } = useCharacterDetail(characterId);
+
+    const handleRetry = () => void refetch();
+    const secondsLeft = useAutoRetry(failure, isLoading, handleRetry);
 
     useEffect(() => {
         window.scrollTo({ top: 0 });
@@ -34,7 +41,11 @@ export function CharacterDetailView({ characterId }: CharacterDetailViewProps) {
     if (error || !target) {
         return (
             <div className="mx-auto max-w-6xl px-4 py-12 text-center">
-                <p className="text-sm text-red-400">{error ?? 'No se pudo cargar este personaje.'}</p>
+                {failure && !failure.isNotFound ? (
+                    <RetryNotice message={failure.message} secondsLeft={secondsLeft} onRetry={handleRetry} />
+                ) : (
+                    <p className="text-sm text-red-400">{error ?? 'No se pudo cargar este personaje.'}</p>
+                )}
             </div>
         );
     }

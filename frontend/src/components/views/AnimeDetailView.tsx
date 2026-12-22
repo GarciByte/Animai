@@ -14,13 +14,18 @@ import { NewsRow } from '@/components/anime/NewsRow';
 import { RecommendationsRow } from '@/components/anime/RecommendationsRow';
 import { ExternalLinksRow } from '@/components/anime/ExternalLinksRow';
 import { UnavailableNotice } from '@/components/anime/UnavailableNotice';
+import { useAutoRetry } from '@/hooks/useAutoRetry';
+import { RetryNotice } from '@/components/ui/RetryNotice';
 
 interface AnimeDetailViewProps {
     animeId: number;
 }
 
 export function AnimeDetailView({ animeId }: AnimeDetailViewProps) {
-    const { anime, isLoading, isRefreshing, error, retry } = useAnimeDetail(animeId);
+    const {
+        anime, isLoading, isRefreshing, error, failure, refetch, retry,
+    } = useAnimeDetail(animeId);
+    const secondsLeft = useAutoRetry(failure, isLoading, refetch);
 
     // Sube al principio de la página al navegar a otro anime
     useEffect(() => {
@@ -45,7 +50,11 @@ export function AnimeDetailView({ animeId }: AnimeDetailViewProps) {
     if (error || !anime) {
         return (
             <div className="mx-auto max-w-6xl px-4 py-12 text-center">
-                <p className="text-sm text-red-400">{error ?? 'No se pudo cargar este anime.'}</p>
+                {failure && !failure.isNotFound ? (
+                    <RetryNotice message={failure.message} secondsLeft={secondsLeft} onRetry={refetch} />
+                ) : (
+                    <p className="text-sm text-red-400">{error ?? 'No se pudo cargar este anime.'}</p>
+                )}
             </div>
         );
     }

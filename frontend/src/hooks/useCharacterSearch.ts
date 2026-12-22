@@ -2,7 +2,7 @@
 
 import { useState, useCallback, useRef } from "react";
 import { characterService } from "@/services/character.service";
-import { ApiError } from "@/lib/api";
+import { ApiError, toApiError } from "@/lib/api";
 import { CharacterListItem } from "@/types/character.types";
 
 export function useCharacterSearch() {
@@ -11,7 +11,9 @@ export function useCharacterSearch() {
   const [isLoading, setIsLoading] = useState(false);
   const [hasNextPage, setHasNextPage] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
-  const [error, setError] = useState<string | null>(null);
+  // Guardamos el error completo (lleva retryAfter para el reintento automático)
+  const [failure, setFailure] = useState<ApiError | null>(null);
+  const error = failure?.message ?? null;
 
   // Refleja el texto del buscador de forma síncrona
   const queryRef = useRef("");
@@ -28,7 +30,7 @@ export function useCharacterSearch() {
     activeQueryRef.current = q;
 
     setIsLoading(true);
-    setError(null);
+    setFailure(null);
     setItems([]);
     setCurrentPage(1);
     setHasNextPage(false);
@@ -44,11 +46,7 @@ export function useCharacterSearch() {
       setHasNextPage(result.pageInfo.hasNextPage);
     } catch (err) {
       if (requestId !== requestIdRef.current) return;
-      const message =
-        err instanceof ApiError
-          ? err.message
-          : "Error inesperado al cargar los personajes";
-      setError(message);
+      setFailure(toApiError(err, "Error inesperado al cargar los personajes"));
     } finally {
       // Solo la petición vigente apaga el indicador de carga
       if (requestId === requestIdRef.current) setIsLoading(false);
@@ -73,6 +71,7 @@ export function useCharacterSearch() {
     const requestId = requestIdRef.current; // búsqueda vigente cuando empieza
     const nextPage = currentPage + 1;
     setIsLoading(true);
+    setFailure(null);
 
     try {
       const result = await characterService.searchCharacters({
@@ -93,11 +92,7 @@ export function useCharacterSearch() {
       setCurrentPage(nextPage);
     } catch (err) {
       if (requestId !== requestIdRef.current) return;
-      const message =
-        err instanceof ApiError
-          ? err.message
-          : "Error al cargar más personajes";
-      setError(message);
+      setFailure(toApiError(err, "Error al cargar más personajes"));
     } finally {
       if (requestId === requestIdRef.current) setIsLoading(false);
     }
@@ -110,6 +105,7 @@ export function useCharacterSearch() {
     isInitialLoading,
     hasNextPage,
     error,
+    failure,
     search,
     loadMore,
     setQuery,

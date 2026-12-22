@@ -3,14 +3,16 @@
 import { useEffect } from 'react';
 import { useCharacterSearch } from '@/hooks/useCharacterSearch';
 import { useInfiniteScroll } from '@/hooks/useInfiniteScroll';
+import { useAutoRetry } from '@/hooks/useAutoRetry';
 import { SearchBar } from '@/components/ui/SearchBar';
+import { RetryNotice } from '@/components/ui/RetryNotice';
 import { CharacterGrid } from '@/components/character/CharacterGrid';
 import { CharacterSkeleton } from '@/components/character/CharacterSkeleton';
 
 export function CharactersView() {
     const {
         items, query, isLoading, isInitialLoading,
-        hasNextPage, error, search, loadMore, setQuery,
+        hasNextPage, error, failure, search, loadMore, setQuery,
     } = useCharacterSearch();
 
     // Carga inicial automática
@@ -18,7 +20,15 @@ export function CharactersView() {
         void search();
     }, [search]);
 
-    const { sentinelRef } = useInfiniteScroll({ hasNextPage, isLoading, onLoadMore: loadMore });
+    const { sentinelRef } = useInfiniteScroll({
+        hasNextPage,
+        isLoading,
+        hasError: Boolean(error),
+        onLoadMore: loadMore,
+    });
+
+    const handleRetry = () => void (items.length > 0 ? loadMore() : search());
+    const secondsLeft = useAutoRetry(failure, isLoading, handleRetry);
 
     const isLoadingMore = isLoading && items.length > 0;
     const showEmptyState = !isLoading && !error && items.length === 0;
@@ -35,12 +45,6 @@ export function CharactersView() {
                 />
             </div>
 
-            {error && (
-                <p className="mb-4 rounded-lg border border-red-900 bg-red-950/40 px-4 py-3 text-sm text-red-400">
-                    {error}
-                </p>
-            )}
-
             {isInitialLoading ? (
                 <CharacterSkeleton />
             ) : showEmptyState ? (
@@ -49,6 +53,10 @@ export function CharactersView() {
                 </p>
             ) : (
                 <CharacterGrid items={items} sentinelRef={sentinelRef} isLoadingMore={isLoadingMore} />
+            )}
+
+            {error && (
+                <RetryNotice message={error} secondsLeft={secondsLeft} onRetry={handleRetry} />
             )}
         </div>
     );

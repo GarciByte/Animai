@@ -5,6 +5,7 @@ import { useRef, useCallback, useEffect } from "react";
 interface UseInfiniteScrollOptions {
   hasNextPage: boolean;
   isLoading: boolean;
+  hasError: boolean;
   onLoadMore: () => void;
   rootMargin?: string;
 }
@@ -12,6 +13,7 @@ interface UseInfiniteScrollOptions {
 export function useInfiniteScroll({
   hasNextPage,
   isLoading,
+  hasError,
   onLoadMore,
   rootMargin = "200px",
 }: UseInfiniteScrollOptions) {
@@ -23,7 +25,7 @@ export function useInfiniteScroll({
         observerRef.current.disconnect();
       }
 
-      if (!node || isLoading || !hasNextPage) return;
+      if (!node || isLoading || hasError || !hasNextPage) return;
 
       observerRef.current = new IntersectionObserver(
         (entries) => {
@@ -36,7 +38,7 @@ export function useInfiniteScroll({
 
       observerRef.current.observe(node);
     },
-    [hasNextPage, isLoading, onLoadMore, rootMargin],
+    [hasNextPage, isLoading, hasError, onLoadMore, rootMargin],
   );
 
   useEffect(() => {

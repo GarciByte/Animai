@@ -2,7 +2,7 @@
 
 import { useState, useCallback, useRef, useEffect } from "react";
 import { animeService } from "@/services/anime.service";
-import { ApiError } from "@/lib/api";
+import { ApiError, toApiError } from "@/lib/api";
 import { AnimeListItem, SearchAnimeParams } from "@/types/anime.types";
 
 const DEFAULT_FILTERS: SearchAnimeParams = {
@@ -18,7 +18,9 @@ export function useAnimeSearch() {
   const [isLoading, setIsLoading] = useState(false);
   const [hasNextPage, setHasNextPage] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
-  const [error, setError] = useState<string | null>(null);
+  // Guardamos el error completo (lleva retryAfter para el reintento automático)
+  const [failure, setFailure] = useState<ApiError | null>(null);
+  const error = failure?.message ?? null;
 
   // Contador de peticiones: solo la última tiene derecho a actualizar la pantalla
   const requestIdRef = useRef(0);
@@ -54,7 +56,7 @@ export function useAnimeSearch() {
       activeFiltersRef.current = params;
 
       setIsLoading(true);
-      setError(null);
+      setFailure(null);
       setItems([]);
       setCurrentPage(1);
       setHasNextPage(false);
@@ -66,11 +68,7 @@ export function useAnimeSearch() {
         setHasNextPage(result.pageInfo.hasNextPage);
       } catch (err) {
         if (requestId !== requestIdRef.current) return;
-        const message =
-          err instanceof ApiError
-            ? err.message
-            : "Error inesperado al cargar los animes";
-        setError(message);
+        setFailure(toApiError(err, "Error inesperado al cargar los animes"));
       } finally {
         // Solo la petición vigente apaga el indicador de carga
         if (requestId === requestIdRef.current) setIsLoading(false);
@@ -98,7 +96,7 @@ export function useAnimeSearch() {
   }, [performSearch]);
 
   // Cambiar cualquier filtro (vista rápida, orden, temporada, año,
-  // formato, estado, género): actualiza el estado Y busca de inmediato.
+  // formato, estado, género): actualiza el estado Y busca tras una pausa.
   const applyFilter = useCallback(
     <K extends keyof SearchAnimeParams>(
       key: K,
@@ -119,7 +117,7 @@ export function useAnimeSearch() {
   );
 
   // Solo actualiza el texto del buscador por nombre, SIN buscar todavía.
-  // Sigue requiriendo el botón "Buscar" o Enter — no cambia con este ajuste.
+  // Sigue requiriendo el botón "Buscar" o Enter.
   const updateQuery = useCallback((value: string | undefined) => {
     const next = { ...filtersRef.current, query: value };
     filtersRef.current = next;
@@ -132,6 +130,7 @@ export function useAnimeSearch() {
     const requestId = requestIdRef.current; // búsqueda vigente cuando empieza
     const nextPage = currentPage + 1;
     setIsLoading(true);
+    setFailure(null);
 
     try {
       const result = await animeService.searchAnime({
@@ -151,9 +150,7 @@ export function useAnimeSearch() {
       setCurrentPage(nextPage);
     } catch (err) {
       if (requestId !== requestIdRef.current) return;
-      const message =
-        err instanceof ApiError ? err.message : "Error al cargar más animes";
-      setError(message);
+      setFailure(toApiError(err, "Error al cargar más animes"));
     } finally {
       if (requestId === requestIdRef.current) setIsLoading(false);
     }
@@ -171,6 +168,7 @@ export function useAnimeSearch() {
     isInitialLoading,
     hasNextPage,
     error,
+    failure,
     search,
     searchByName,
     loadMore,

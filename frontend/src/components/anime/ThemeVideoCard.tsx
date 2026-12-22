@@ -31,9 +31,16 @@ export function ThemeVideoCard({ videoUrl, fallbackUrls = [], label }: ThemeVide
                         <track kind="captions" />
                     </video>
                 ) : (
-                    <p className="px-3 text-center text-xs text-muted">
-                        No se ha podido cargar el vídeo de {label}.
-                    </p>
+                    <div className="flex flex-col items-center gap-2 px-3 text-center text-xs text-muted">
+                        <p>No se ha podido cargar el vídeo.</p>
+                        <button
+                            type="button"
+                            onClick={() => setSourceIndex(0)}
+                            className="rounded-md border border-border px-3 py-1 text-foreground"
+                        >
+                            Reintentar
+                        </button>
+                    </div>
                 )}
             </div>
         );

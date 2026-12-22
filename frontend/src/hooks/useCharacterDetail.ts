@@ -2,40 +2,41 @@
 
 import { useReducer, useEffect, useCallback } from "react";
 import { characterService } from "@/services/character.service";
-import { ApiError } from "@/lib/api";
+import { ApiError, toApiError } from "@/lib/api";
 import { CharacterDetailResponse } from "@/types/character.types";
 
 type State = {
   character: CharacterDetailResponse | null;
   isLoading: boolean;
-  error: string | null;
+  failure: ApiError | null;
 };
 
 type Action =
   | { type: "START" }
   | { type: "SUCCESS"; character: CharacterDetailResponse }
-  | { type: "ERROR"; error: string };
+  | { type: "ERROR"; failure: ApiError };
 
-const initialState: State = { character: null, isLoading: true, error: null };
+const initialState: State = { character: null, isLoading: true, failure: null };
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case "START":
-      return { ...state, isLoading: true, error: null };
+      return { ...state, isLoading: true, failure: null };
     case "SUCCESS":
-      return { character: action.character, isLoading: false, error: null };
+      return { character: action.character, isLoading: false, failure: null };
     case "ERROR":
-      return { ...state, isLoading: false, error: action.error };
+      return { ...state, isLoading: false, failure: action.failure };
     default:
       return state;
   }
 }
 
 export function useCharacterDetail(id: number) {
-  const [{ character, isLoading, error }, dispatch] = useReducer(
+  const [{ character, isLoading, failure }, dispatch] = useReducer(
     reducer,
     initialState,
   );
+  const error = failure?.message ?? null;
 
   const fetchDetail = useCallback(async () => {
     dispatch({ type: "START" });
@@ -45,10 +46,7 @@ export function useCharacterDetail(id: number) {
     } catch (err) {
       dispatch({
         type: "ERROR",
-        error:
-          err instanceof ApiError
-            ? err.message
-            : "Error al cargar el personaje",
+        failure: toApiError(err, "Error al cargar el personaje"),
       });
     }
   }, [id]);
@@ -57,5 +55,11 @@ export function useCharacterDetail(id: number) {
     void fetchDetail();
   }, [fetchDetail]);
 
-  return { character, isLoading, error } as const;
+  return {
+    character,
+    isLoading,
+    error,
+    failure,
+    refetch: fetchDetail,
+  } as const;
 }

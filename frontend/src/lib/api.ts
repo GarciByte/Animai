@@ -6,12 +6,18 @@ import { ApiErrorResponse } from "@/types/common.types";
 export class ApiError extends Error {
   readonly statusCode: number;
   readonly details: string | string[];
+  readonly retryAfter?: number; // segundos
 
-  constructor(statusCode: number, message: string | string[]) {
+  constructor(
+    statusCode: number,
+    message: string | string[],
+    retryAfter?: number,
+  ) {
     super(Array.isArray(message) ? message.join(", ") : message);
     this.name = "ApiError";
     this.statusCode = statusCode;
     this.details = message;
+    this.retryAfter = retryAfter;
   }
 
   get isNotFound(): boolean {
@@ -71,18 +77,24 @@ export async function fetchApi<T>(
     // Intenta leer el body de error de NestJS
     let message: string | string[] =
       `Error ${response.status}: ${response.statusText}`;
+    let retryAfter: number | undefined;
 
     try {
-      const errorData = (await response.json()) as Partial<ApiErrorResponse>;
-      if (errorData.message) {
-        message = errorData.message;
-      }
+      const errorData = (await response.json()) as Partial<ApiErrorResponse> & {
+        retryAfter?: number;
+      };
+      if (errorData.message) message = errorData.message;
+      retryAfter = errorData.retryAfter;
     } catch {
       // Si el body no es JSON válido, usamos el mensaje por defecto
     }
 
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, message, retryAfter);
   }
 
   return response.json() as Promise<T>;
+}
+
+export function toApiError(err: unknown, fallback: string): ApiError {
+  return err instanceof ApiError ? err : new ApiError(0, fallback);
 }
